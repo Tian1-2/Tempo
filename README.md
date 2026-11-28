@@ -2,8 +2,8 @@
 
 Tempo is a time-management app for students. You describe your daily routine and add tasks with an
 estimate, difficulty, importance and an optional deadline. Tempo plans the next seven days around your
-meals, classes and meetings, times your focus sessions, and learns from what actually happened so that
-later estimates get closer to reality.
+meals, classes and meetings, times your focus sessions, and adjusts later duration estimates using
+completed tasks' recorded time.
 
 COMP7506 group project. Native Android, Java, no network access and no account: all data stays in an
 on-device SQLite database.
@@ -33,20 +33,34 @@ on-device SQLite database.
 
 - Android Studio (recent stable) or the command line with **JDK 17 or newer**
 - Android SDK Platform **37** (`compileSdk 37`, `targetSdk 37`); runs on Android 7.0+ (`minSdk 24`)
-- Gradle 9.5 is downloaded by the wrapper; no other setup is needed
+- The included Gradle wrapper downloads Gradle 9.5.0 on first use; internet access is needed for the
+  initial Gradle and Android dependency download
 
 ## Build and run
 
 **Android Studio:** *File → Open* this folder (the one containing `settings.gradle.kts`), wait for Gradle
-sync, pick an emulator or device and press **Run**.
+sync, pick an Android 7.0+ emulator or USB device and press **Run 'app'**. The launch screen is Home.
 
-**Command line:**
+**Command line (macOS/Linux):**
 
 ```bash
 ./gradlew :app:assembleDebug          # APK at app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.tempo.app/.HomeActivity
 ```
+
+**Command line (Windows PowerShell):**
+
+```powershell
+.\gradlew.bat :app:assembleDebug
+adb devices
+adb install -r .\app\build\outputs\apk\debug\app-debug.apk
+adb shell am start -n com.tempo.app/.HomeActivity
+```
+
+`adb devices` must show an attached device. If `adb` is not on your `PATH`, run the copy in your
+Android SDK's `platform-tools` directory. The debug APK is generated under
+`app/build/outputs/apk/debug/`; it is not committed to the repository.
 
 If Gradle cannot find the SDK, create `local.properties` with `sdk.dir=/path/to/Android/sdk`.
 
@@ -61,7 +75,8 @@ If Gradle cannot find the SDK, create `local.properties` with `sdk.dir=/path/to/
 - **General sample week** — a week of sample tasks, focus history, a weekly lecture and a custom "Club" category.
 - **Internship + evening classes** — the recording scenario in [DEMO-GUIDE.md](DEMO-GUIDE.md) (needs Monday 07:00–08:25; suggested emulator time 2026-11-23 08:00).
 
-Both only work on an app with no tasks (uninstall the app, or clear its storage, to start again).
+Both only work on an app with no tasks. For a separate demo emulator, clear Tempo's app storage to
+start again; this removes its local tasks, profile and history.
 
 **Permissions:** notifications (asked once on first launch, Android 13+) and exact alarms, so reminders
 arrive on time. Tempo has no internet permission.

@@ -13,6 +13,7 @@
     --shadow: 0 1px 2px rgba(30,48,52,.04), 0 8px 24px rgba(30,48,52,.07);
     --action: #1E3034; --bar: rgba(255,255,255,.96); --glow: #DDF1E6;
     --sky: #3E7CB1; --sky-soft: #E6F0F8; --lilac: #7A5BB0; --lilac-soft: #F0EAF8; --peach-soft: #FDEEE3;
+    --shortcut-bg: #EEF1EE;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   /* Night palette (HomeActivity sets class "dark" from the system setting); matches ui/Ui.java. */
@@ -24,6 +25,7 @@
     --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35);
     --action: #347E5B; --bar: rgba(28,36,34,.96); --glow: #1E2D27;
     --sky: #8DB8E0; --sky-soft: #1F2C38; --lilac: #B9A0E6; --lilac-soft: #2A2436; --peach-soft: #35281F;
+    --shortcut-bg: #252E2B;
     color-scheme: dark;
   }
   :root.dark .hero { background: linear-gradient(145deg, #22302D 0%, #18211F 100%); }
@@ -140,13 +142,13 @@
 
   /* Shortcuts and tour */
   .quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
-  .qt { border-radius: 20px; padding: 14px 12px 12px; text-align: left; display: flex; flex-direction: column; gap: 8px; min-height: 84px; }
+  .qt { border-radius: 20px; padding: 14px 12px 12px; text-align: left; display: flex; flex-direction: column; gap: 8px; min-height: 84px; background: var(--shortcut-bg); }
   .qt .qi { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; background: var(--card); }
   .qt b { font-size: 14px; color: var(--ink); }
   .qt span.s { font-size: 11px; color: var(--muted); margin-top: -6px; }
-  .qt.tasks { background: var(--lilac-soft); color: var(--lilac); }
-  .qt.hist { background: var(--sky-soft); color: var(--sky); }
-  .qt.guide { background: var(--peach-soft); color: var(--warm); }
+  .qt.tasks { color: var(--lilac); }
+  .qt.hist { color: var(--sky); }
+  .qt.guide { color: var(--warm); }
   .tour { margin-top: 14px; border-radius: 24px; padding: 18px; background: linear-gradient(135deg, var(--lilac-soft), var(--sky-soft)); }
   .tour h2 { margin: 6px 0 4px; font-size: 18px; }
   .tour .eyebrow { color: var(--lilac); }
