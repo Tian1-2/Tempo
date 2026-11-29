@@ -159,7 +159,18 @@ public final class ScheduleGenerator {
             // Prefer one continuous task block, with its focus breaks inside it. A short
             // opening before a longer free window must not fragment the task unnecessarily.
             Interval wholeBlock = null;
-            int workToday = Math.min(remaining, request.maxTaskMinutes - used);
+            // Work for this task today. When today's limit would leave a 1–9 minute remainder for a
+            // later day, plan a little less today so that remainder becomes a useful piece; with a
+            // deadline today there is no later day, so the full share is placed.
+            int minPieceTask = Math.min(MIN_SESSION_MINUTES, request.focusMinutes);
+            int todayBudget = Math.min(remaining, Math.max(0, request.maxTaskMinutes - used));
+            int spill = remaining - todayBudget;
+            boolean laterDay = task.deadlineMillis == null || task.deadlineMillis > request.day.end;
+            if (spill > 0 && spill < minPieceTask && laterDay && todayBudget - (minPieceTask - spill) >= minPieceTask) {
+                todayBudget -= minPieceTask - spill;
+            }
+            int placedToday = 0;
+            int workToday = todayBudget;
             if (workToday > 0) {
                 int breaks = (workToday - 1) / request.focusMinutes;
                 long blockMinutes = (long) workToday + (long) breaks * request.breakMinutes;
@@ -168,7 +179,7 @@ public final class ScheduleGenerator {
                         task.difficulty, blockMinutes);
                 if (wholeBlock != null) cursor = wholeBlock.start;
             }
-            while (remaining > 0 && used < request.maxTaskMinutes && cursor < deadline) {
+            while (remaining > 0 && placedToday < todayBudget && used < request.maxTaskMinutes && cursor < deadline) {
                 List<Interval> free = freeWindows(request, sessions, task.id, cursor, deadline);
                 // Skip slivers (e.g. one minute before a meal): a piece must be at least
                 // MIN_SESSION_MINUTES long, unless that is all the task still needs.
@@ -187,12 +198,11 @@ public final class ScheduleGenerator {
                 // 25-min focus = 25 + 9), split the last two pieces evenly instead (17 + 17).
                 // Only the work that fits today's limit counts: splitting for a crumb that will not be
                 // planned today anyway would only add a break the reserved block has no room for.
-                int todayLeft = Math.min(remaining, request.maxTaskMinutes - used);
+                int todayLeft = Math.min(todayBudget - placedToday, request.maxTaskMinutes - used);
                 int focusCap = request.focusMinutes;
                 int tail = todayLeft - request.focusMinutes;
                 if (tail > 0 && tail < minPieceHere && todayLeft >= 2 * minPieceHere) focusCap = (todayLeft + 1) / 2;
-                int length = Math.min(Math.min(remaining, focusCap),
-                        Math.min(request.maxTaskMinutes - used, minutes(chosen)));
+                int length = Math.min(Math.min(todayLeft, focusCap), minutes(chosen));
                 if (length <= 0) break;
                 // When a short gap cuts the task, do not leave a crumb (e.g. 3 minutes) for later:
                 // place less here so the leftover is still a useful piece.
@@ -212,6 +222,7 @@ public final class ScheduleGenerator {
                 Interval interval = new Interval(chosen.start, chosen.start + length * MINUTE);
                 sessions.add(new Session(task.id, interval, false));
                 remaining -= length;
+                placedToday += length;
                 used += length;
                 cursor = interval.end + request.breakMinutes * MINUTE;
             }

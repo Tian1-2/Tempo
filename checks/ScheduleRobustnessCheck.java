@@ -137,8 +137,13 @@ public final class ScheduleRobustnessCheck {
                 long length = (s.interval.end - s.interval.start) / MINUTE;
                 check(length >= ScheduleGenerator.MIN_SESSION_MINUTES, minutes + "/" + cap + ": no piece below 10 min (" + length + ")");
             }
-            int expected = Math.min(minutes, cap);
+            // P1-01: a 1–9 minute spill past today's limit is rebalanced into a 10-minute piece for a
+            // later day; otherwise today's limit is used in full. Nothing is lost either way.
+            int expected = Math.min(minutes, cap), spill = minutes - expected;
+            if (spill > 0 && spill < 10 && expected - (10 - spill) >= 10) expected -= 10 - spill;
             check(total(r) == expected, minutes + "/" + cap + ": planned " + total(r) + " of " + expected + " min");
+            int missing = 0; for (ScheduleGenerator.UnscheduledTask u : r.unscheduledTasks) missing += u.remainingMinutes;
+            check(total(r) + missing == minutes, minutes + "/" + cap + ": planned + unscheduled = whole task");
         }
     }
 

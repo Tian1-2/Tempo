@@ -164,7 +164,7 @@ public class TaskAPolishUnitTest {
         assertEquals(10, r.unscheduledTasks.get(0).remainingMinutes);
     }
 
-    @Test public void shortTailIsSplitEvenlyAndRoundingCrumbIsDropped() {
+    @Test public void shortTailIsSplitEvenlyAndCrossDayRestIsKept() {
         long mon = monday();
         Task t = new Task("Report", "Work", 27, 3, 3, 0);
         t.setTaskId(6);
@@ -181,12 +181,14 @@ public class TaskAPolishUnitTest {
             assertTrue("piece of " + len + " min", len >= 10 && len <= 25);
         }
 
-        // 49 minutes needed, 47 already planned on another day: the 2-minute rest is not a new slot.
+        // 49 minutes needed, 47 already planned on another day: the 2-minute rest is still real work
+        // and must be planned or reported, never silently dropped (P1-01).
         java.util.Map<Long, Integer> elsewhere = java.util.Collections.singletonMap(6L, 47);
         List<ScheduleGenerator.Task> left = ScheduleModelAdapter.subtractPlanned(
                 Collections.singletonList(new ScheduleGenerator.Task(6, 49, null, 3, 3)),
                 elsewhere, java.util.Collections.<Long, Integer>emptyMap());
-        assertTrue(left.isEmpty());
+        assertEquals(1, left.size());
+        assertEquals(2, left.get(0).durationMinutes);
     }
 
     @Test public void almostUsedDailyLimitDoesNotCreateACrumb() {
