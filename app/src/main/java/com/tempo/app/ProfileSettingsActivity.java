@@ -55,10 +55,15 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                         out.write(com.tempo.app.export.CsvExport.build(
                                 RepositoryProvider.getDatabaseHelper().getReadableDatabase())
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    } catch (Exception e) { error = e.getMessage(); }
+                    } catch (Exception e) {
+                        error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                    }
                     final String failure = error;
-                    runOnUiThread(() -> Toast.makeText(this, failure == null ? "Exported" : "Could not export: " + failure,
-                            Toast.LENGTH_LONG).show());
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(this, failure == null ? "Exported" : "Could not export: " + failure,
+                                Toast.LENGTH_LONG).show();
+                    });
                 }, "csv-export").start();
             });
 
@@ -143,6 +148,13 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // Android 16+ (targetSdk 36+) no longer calls onBackPressed(); the dispatcher handles
+        // the back gesture and button on every version.
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (canLeave(ProfileSettingsActivity.this::finish)) finish();
+            }
+        });
         RepositoryProvider.init(this);
         getWindow().setStatusBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(com.tempo.app.ui.Ui.isDark() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
@@ -266,8 +278,15 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
         TextView export = Ui.secondary(this, "⬇  Export CSV");
         export.setBackground(Ui.round(Ui.SKY_SOFT, dp(16)));
         export.setTextColor(Ui.SKY);
-        export.setOnClickListener(v -> exportCsv.launch("tempo-export-"
-                + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date()) + ".csv"));
+        export.setOnClickListener(v -> {
+            try {
+                exportCsv.launch("tempo-export-"
+                        + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date()) + ".csv");
+            } catch (android.content.ActivityNotFoundException noPicker) {
+                // Some restricted devices ship without the system "save as" screen.
+                Toast.makeText(this, "This device has no file picker to save the export.", Toast.LENGTH_LONG).show();
+            }
+        });
         dataCard.addView(export);
         body.addView(dataCard);
 
@@ -571,7 +590,13 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 new int[]{breakfast.value, lunch.value, dinner.value});
     }
 
-    private void save() {
+    /** Where to go once the pending save succeeds (Save in the "Discard changes?" dialog). */
+    private Runnable afterSave;
+
+    private void save() { save(null); }
+
+    private void save(Runnable thenLeave) {
+        afterSave = thenLeave;
         Field[] all = {wake, sleep, breakfast, lunch, dinner, start, focus, rest, capacity};
         for (Field f : all) {
             if (f.parse(f.input.getText().toString()) == null) {
@@ -615,6 +640,7 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 });
             }
             @Override public void onError(Exception error) {
+                afterSave = null;
                 save.setEnabled(true);
                 save.setText("Save");
                 Toast.makeText(ProfileSettingsActivity.this, "Could not save: " + error.getMessage(), Toast.LENGTH_LONG).show();
@@ -650,7 +676,7 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 if(internship) InternDemoData.seed(RepositoryProvider.getDatabaseHelper(),System.currentTimeMillis());
                 else SampleData.seed();
             } catch (Exception e) {
-                error = e.getMessage();
+                error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             } finally { worker.shutdown(); }
             String failure = error;
             runOnUiThread(() -> {
@@ -680,6 +706,9 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
         saveBar.setVisibility(View.GONE);
         profileState.setText("Your saved routine · edit any value below.");
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        Runnable leave = afterSave;
+        afterSave = null;
+        if (leave != null) leave.run();
     }
 
     private void markDirty() {
@@ -695,14 +724,10 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 .setMessage("Your routine changes are not saved yet.")
                 .setNegativeButton("Keep editing", null)
                 .setNeutralButton("Discard", (d, w) -> { dirty = false; leave.run(); })
-                .setPositiveButton("Save", (d, w) -> save()).show();
+                .setPositiveButton("Save", (d, w) -> save(leave)).show();
         return false;
     }
 
-    @SuppressWarnings("deprecation")
-    @Override public void onBackPressed() {
-        if (canLeave(this::finish)) super.onBackPressed();
-    }
 
     private View moreRow(String glyph, String title, String subtitle, int surface, int accent, Runnable open) {
         LinearLayout row = new LinearLayout(this);

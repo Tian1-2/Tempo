@@ -1,0 +1,9 @@
+<resources>
+    <!-- Night: light status-bar icons on the dark insights background. -->
+    <style name="Theme.TempoFeedback" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/insights_blue</item>
+        <item name="android:colorAccent">@color/insights_blue</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@color/insights_white</item>
+    </style>
+</resources>

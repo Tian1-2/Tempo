@@ -71,8 +71,13 @@ public final class BottomNav {
         add.setElevation(dp(activity, 12));
         add.setContentDescription("Add task");
         add.setOnClickListener(v -> {
-            if (onAdd != null) onAdd.run();
-            else activity.startActivity(new Intent(activity, AddTaskActivity.class));
+            Runnable open = () -> {
+                if (onAdd != null) onAdd.run();
+                else activity.startActivity(new Intent(activity, AddTaskActivity.class));
+            };
+            // Unsaved edits (e.g. Profile) ask first, like the other tabs.
+            if (activity instanceof Guard && !((Guard) activity).canLeave(open)) return;
+            open.run();
         });
         // Raised above the bar by a third of its height, centred on the middle slot.
         FrameLayout.LayoutParams addParams = new FrameLayout.LayoutParams(dp(activity, 56), dp(activity, 56),

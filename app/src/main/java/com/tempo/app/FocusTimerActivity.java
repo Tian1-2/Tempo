@@ -149,8 +149,11 @@ public class FocusTimerActivity extends AppCompatActivity {
         });
         footer.addView(toggle, new LinearLayout.LayoutParams(-1, dp(56)));
         space(footer, 10);
-        finishAction = action("Finish and review", Color.WHITE, true);
-        finishAction.setOnClickListener(v -> { if (elapsed() > 0) finishSession(); });
+        finishAction = action("Finish and review", com.tempo.app.ui.Ui.CARD, true); // CARD follows light/dark; INK text stays readable
+        finishAction.setOnClickListener(v -> {
+            if (elapsed() > 0) finishSession();
+            else if (hasOwnSession()) offerDiscard();
+        });
         footer.addView(finishAction, new LinearLayout.LayoutParams(-1, dp(54)));
         page.addView(footer);
         if (taskId > 0) RepositoryProvider.getTaskRepository().getTaskById(taskId, new TaskRepository.Callback<com.tempo.app.model.Task>() {
@@ -176,13 +179,43 @@ public class FocusTimerActivity extends AppCompatActivity {
         handler.post(this::reviewPreviousDaySession);
     }
 
+    @Override protected void onStart() { super.onStart(); if (clock != null) refresh(); }
+    @Override protected void onStop() { handler.removeCallbacks(tick); super.onStop(); }
     @Override protected void onDestroy() { handler.removeCallbacksAndMessages(null); if (learning != null) learning.close(); super.onDestroy(); }
+    private boolean gone() { return isFinishing() || isDestroyed(); }
+    /** A session (running or paused, possibly with no time) belongs to this page's task. */
+    private boolean hasOwnSession() { return prefs().getInt("taskId", Integer.MIN_VALUE) == taskId; }
+    /** Android's boot counter; -1 where unavailable. */
+    private int bootCount() {
+        try { return android.provider.Settings.Global.getInt(getContentResolver(), android.provider.Settings.Global.BOOT_COUNT); }
+        catch (android.provider.Settings.SettingNotFoundException | RuntimeException unknown) { return -1; }
+    }
+    /**
+     * Time in the current running segment, from the monotonic clock. Only valid within the boot that
+     * started it: elapsedRealtime() restarts at zero after a reboot, so then the segment is unknown.
+     */
+    private long runningMillis(long started, long monotonic) {
+        if (started <= 0 || monotonic < started) return 0;
+        int bootAtStart = prefs().getInt("startedBoot", -1), bootNow = bootCount();
+        if (bootAtStart >= 0 && bootNow >= 0 && bootAtStart != bootNow) return 0;
+        return monotonic - started;
+    }
+    private void offerDiscard() {
+        new AlertDialog.Builder(this).setTitle("Discard this session?")
+                .setMessage("No focus time was recorded for this session. Discarding it lets you record time manually and plan again.")
+                .setNegativeButton("Keep", null)
+                .setPositiveButton("Discard", (d, w) -> {
+                    clear();
+                    com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                    refresh();
+                }).show();
+    }
     private SharedPreferences prefs() { return getSharedPreferences(PREF, MODE_PRIVATE); }
     private boolean isRunning() { return prefs().getInt("taskId", Integer.MIN_VALUE) == taskId && prefs().getLong("started", 0) > 0; }
     private long elapsed() {
         if (prefs().getInt("taskId", Integer.MIN_VALUE) != taskId) return 0;
         long started = prefs().getLong("started", 0);
-        return prefs().getLong("elapsed", 0) + (started > 0 ? Math.max(0, SystemClock.elapsedRealtime() - started) : 0);
+        return prefs().getLong("elapsed", 0) + runningMillis(started, SystemClock.elapsedRealtime());
     }
     private void start() {
         if (preparing) return;
@@ -207,7 +240,7 @@ public class FocusTimerActivity extends AppCompatActivity {
     }
     private void beginClock() {
         SharedPreferences.Editor editor = prefs().edit().putInt("taskId", taskId).putLong("started", SystemClock.elapsedRealtime())
-                .putLong("startedWall",System.currentTimeMillis());
+                .putLong("startedWall",System.currentTimeMillis()).putInt("startedBoot", bootCount());
         if (!prefs().contains("sessionStartWall")) editor.putLong("sessionStartWall", System.currentTimeMillis());
         if(!prefs().contains("timingTrusted")) editor.putBoolean("timingTrusted",prefs().getLong("elapsed",0)==0);
         if (prefs().getString("sessionToken", null) == null) editor.putString("sessionToken", UUID.randomUUID().toString());
@@ -215,7 +248,7 @@ public class FocusTimerActivity extends AppCompatActivity {
     }
     private void pause() {
         long started=prefs().getLong("started",0), wall=prefs().getLong("startedWall",0);
-        long monotonic=SystemClock.elapsedRealtime(), elapsedAtPause=prefs().getLong("elapsed",0)+(started>0?Math.max(0,monotonic-started):0);
+        long monotonic=SystemClock.elapsedRealtime(), elapsedAtPause=prefs().getLong("elapsed",0)+runningMillis(started,monotonic);
         SharedPreferences.Editor edit=prefs().edit();
         if(started>0) {
             long end=System.currentTimeMillis();
@@ -238,7 +271,8 @@ public class FocusTimerActivity extends AppCompatActivity {
                             RepositoryProvider.getTaskRepository().getTaskById(previousTask,
                                     new TaskRepository.Callback<com.tempo.app.model.Task>() {
                                         @Override public void onSuccess(com.tempo.app.model.Task task) {
-                                            if (task == null) return;
+                                            if (gone()) return;
+                                            if (task == null) { discardOrphan(); return; }
                                             Intent intent = new Intent(FocusTimerActivity.this, FocusTimerActivity.class);
                                             intent.putExtra("taskId", task.getTaskId());
                                             intent.putExtra("title", task.getTitle());
@@ -247,6 +281,11 @@ public class FocusTimerActivity extends AppCompatActivity {
                                         }
                                         @Override public void onError(Exception error) { }
                                     }))
+                    .setNeutralButton("Discard session", (dialog, which) -> {
+                        clear();
+                        com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                        refresh();
+                    })
                     .setNegativeButton("Later", (dialog, which) -> finish()).show();
             return;
         }
@@ -260,13 +299,33 @@ public class FocusTimerActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("Later", (dialog, which) -> finish()).show();
     }
+    /** The previous session's task was deleted or was a sample: nothing to open, so drop it. */
+    private void discardOrphan() {
+        new AlertDialog.Builder(this).setTitle("Previous session can't be opened")
+                .setMessage("The task of the earlier focus session no longer exists. Discard that session to continue.")
+                .setPositiveButton("Discard session", (d, w) -> {
+                    clear();
+                    com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                    refresh();
+                })
+                .setNegativeButton("Later", (d, w) -> finish()).show();
+    }
     private void refresh() {
+        if (gone()) return;
         long savedStart=prefs().getLong("started",0),savedWall=prefs().getLong("startedWall",0);
+        long monotonic=SystemClock.elapsedRealtime();
         if(prefs().getInt("taskId",Integer.MIN_VALUE)==taskId && savedStart>0 && savedWall>0
-                && !SessionTiming.clocksAgree(savedWall,savedStart,System.currentTimeMillis(),SystemClock.elapsedRealtime())) {
-            // Reboot or a wall-clock jump: stop the uncertain segment; retain already-paused elapsed time.
-            prefs().edit().putLong("started",0).putLong("startedWall",0).putBoolean("timingTrusted",false).commit();
-            android.widget.Toast.makeText(this,"Timer paused after a clock change. Review the recorded minutes before saving.",android.widget.Toast.LENGTH_LONG).show();
+                && !SessionTiming.clocksAgree(savedWall,savedStart,System.currentTimeMillis(),monotonic)) {
+            // Reboot or a wall-clock jump: stop the segment and mark its wall-clock times as unreliable.
+            // Within the same boot the monotonic clock still measured the focus time, so keep it;
+            // after a reboot that segment cannot be known and only the paused time remains.
+            long kept = prefs().getLong("elapsed",0) + runningMillis(savedStart, monotonic);
+            prefs().edit().putLong("elapsed",kept).putLong("started",0).putLong("startedWall",0)
+                    .putBoolean("timingTrusted",false).commit();
+            android.widget.Toast.makeText(this, kept > 0
+                    ? "Timer paused after a clock change. Review the recorded minutes before saving."
+                    : "Timer stopped after a restart. Resume, or use Finish to discard the empty session.",
+                    android.widget.Toast.LENGTH_LONG).show();
         }
         long seconds = elapsed() / 1000;
         clock.setText(String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60));
@@ -286,7 +345,7 @@ public class FocusTimerActivity extends AppCompatActivity {
         toggle.setEnabled(!preparing);
         finishAction.setEnabled(!preparing);
         toggle.setText(running ? "Pause" : seconds > 0 ? "Resume" : "Start focus");
-        finishAction.setAlpha(seconds > 0 ? 1f : 0.48f);
+        finishAction.setAlpha(seconds > 0 || (hasOwnSession() && !running) ? 1f : 0.48f);
         handler.removeCallbacks(tick);
         handler.postDelayed(tick, 1000);
     }

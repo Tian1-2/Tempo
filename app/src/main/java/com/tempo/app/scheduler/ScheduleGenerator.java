@@ -176,29 +176,39 @@ public final class ScheduleGenerator {
                 free.removeIf(w -> minutes(w) < shortest);
                 Interval chosen = free.isEmpty() ? null : free.get(0);
                 if (wholeBlock != null && cursor < wholeBlock.end) {
-                    chosen = new Interval(cursor, wholeBlock.end);
+                    // Continue inside the reserved block only while what is left of it is a useful
+                    // piece; otherwise give it up and use the next free window like any other gap.
+                    if ((wholeBlock.end - cursor) / MINUTE >= shortest) chosen = new Interval(cursor, wholeBlock.end);
+                    else wholeBlock = null;
                 }
                 if (chosen == null) break;
                 int minPieceHere = Math.min(MIN_SESSION_MINUTES, request.focusMinutes);
                 // The focus length is a hard cap. When a full block would leave a crumb (34 min with a
                 // 25-min focus = 25 + 9), split the last two pieces evenly instead (17 + 17).
+                // Only the work that fits today's limit counts: splitting for a crumb that will not be
+                // planned today anyway would only add a break the reserved block has no room for.
+                int todayLeft = Math.min(remaining, request.maxTaskMinutes - used);
                 int focusCap = request.focusMinutes;
-                int tail = remaining - request.focusMinutes;
-                if (tail > 0 && tail < minPieceHere && remaining >= 2 * minPieceHere) focusCap = (remaining + 1) / 2;
+                int tail = todayLeft - request.focusMinutes;
+                if (tail > 0 && tail < minPieceHere && todayLeft >= 2 * minPieceHere) focusCap = (todayLeft + 1) / 2;
                 int length = Math.min(Math.min(remaining, focusCap),
                         Math.min(request.maxTaskMinutes - used, minutes(chosen)));
                 if (length <= 0) break;
                 // When a short gap cuts the task, do not leave a crumb (e.g. 3 minutes) for later:
                 // place less here so the leftover is still a useful piece.
+                // Work beyond today's limit continues on a later day whatever happens here, so the
+                // crumb is measured against what is still to be placed today.
                 int minPiece = Math.min(MIN_SESSION_MINUTES, request.focusMinutes);
-                int leftover = remaining - length;
+                int leftover = todayLeft - length;
                 if (length == minutes(chosen) && leftover > 0 && leftover < minPiece
-                        && remaining - minPiece >= minPiece) {
-                    length = remaining - minPiece;
+                        && todayLeft - minPiece >= minPiece) {
+                    length = todayLeft - minPiece;
                 }
                 // Never place a crumb because the daily limit is almost used up: a 2-minute slot is
                 // no use, so the rest continues on a later day. (5 minutes or more is still placed.)
-                if (length < MIN_CRUMB_MINUTES && length < remaining) break;
+                // A focus length below the crumb size (1–4 min) caps every piece below it, so the
+                // crumb limit can be at most one focus block.
+                if (length < Math.min(MIN_CRUMB_MINUTES, request.focusMinutes) && length < remaining) break;
                 Interval interval = new Interval(chosen.start, chosen.start + length * MINUTE);
                 sessions.add(new Session(task.id, interval, false));
                 remaining -= length;

@@ -165,6 +165,13 @@ public class ScheduleDao {
                         throw new IllegalArgumentException("This time overlaps a fixed weekly commitment.");
                 }
             }
+            if (routine != null) {
+                long wake = clockOnDayOf(start, routine.getWakeTime()), sleep = clockOnDayOf(start, routine.getSleepTime());
+                // Planning only uses the waking day; a slot outside it would make every re-plan fail.
+                if (wake >= 0 && sleep > wake && (start < wake || end > sleep))
+                    throw new IllegalArgumentException("Choose a time between wake-up (" + routine.getWakeTime()
+                            + ") and bedtime (" + routine.getSleepTime() + ").");
+            }
             if (!current.moveToFirst()) throw new IllegalArgumentException("Planned session not found");
             if (conflict.moveToFirst()) throw new IllegalArgumentException("Time overlaps another session");
             ScheduleItem edited = cursorToItem(current);
@@ -195,6 +202,18 @@ public class ScheduleDao {
         } finally {
             db.endTransaction();
         }
+    }
+
+    /** {@code hhmm} on the local day containing {@code millis}; -1 when the value is not HH:mm. */
+    private static long clockOnDayOf(long millis, String hhmm) {
+        if (hhmm == null || !hhmm.matches("(?:[01]\\d|2[0-3]):[0-5]\\d")) return -1;
+        java.util.Calendar day = java.util.Calendar.getInstance();
+        day.setTimeInMillis(millis);
+        day.set(java.util.Calendar.HOUR_OF_DAY, Integer.parseInt(hhmm.substring(0, 2)));
+        day.set(java.util.Calendar.MINUTE, Integer.parseInt(hhmm.substring(3, 5)));
+        day.set(java.util.Calendar.SECOND, 0);
+        day.set(java.util.Calendar.MILLISECOND, 0);
+        return day.getTimeInMillis();
     }
 
     // Removes every slot of a task before re-planning it

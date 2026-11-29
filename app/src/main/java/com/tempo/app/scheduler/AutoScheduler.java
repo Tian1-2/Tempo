@@ -73,6 +73,11 @@ public final class AutoScheduler {
         final Context appContext = context.getApplicationContext();
         EXECUTOR.execute(() -> {
             try {
+                // A timer may have started while this request waited behind another one.
+                if (FocusSessionState.isRunning(appContext.getSharedPreferences(TIMER_PREFS, Context.MODE_PRIVATE))) {
+                    post(listener, null, TIMER_ACTIVE);
+                    return;
+                }
                 UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
                 if (profile == null) {
                     post(listener, null, NO_PROFILE);
@@ -83,6 +88,8 @@ public final class AutoScheduler {
                     GenerationPreflight.check(profile, pending);
                 } catch (GenerationPreflight.Problem problem) {
                     if (problem.action == GenerationPreflight.Action.ADD_TASK) {
+                        // The last pending task was completed or deleted: drop its armed reminder.
+                        com.tempo.app.reminders.Reminders.refresh(appContext);
                         post(listener, null, null); // nothing pending: nothing to plan
                     } else {
                         post(listener, null, problem.getMessage());

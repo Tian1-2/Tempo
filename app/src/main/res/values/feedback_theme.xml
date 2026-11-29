@@ -1,5 +1,6 @@
 <resources>
-    <style name="Theme.TempoFeedback" parent="Theme.Material3.Light.NoActionBar">
+    <!-- DayNight, so dialogs, spinners and text fields switch with the insights_* colours at night. -->
+    <style name="Theme.TempoFeedback" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/insights_blue</item>
         <item name="android:colorAccent">@color/insights_blue</item>
         <item name="android:windowLightStatusBar">true</item>

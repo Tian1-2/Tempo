@@ -67,12 +67,13 @@ public final class IntegratedReleaseCheck {
     private static void conflict() {
         save(routine(30)); int id=task(180,3,0);
         int locked=slot(id,day(1)+600*MINUTE,60,true), later=slot(id,day(2)+600*MINUTE,30,false);
-        int original=slot(id,today+900*MINUTE,30,false);
-        try { plan(); throw new AssertionError("expected capacity conflict"); }
-        catch(IllegalArgumentException e) { check(e.getMessage().contains(date(day(1))),"conflict has offending date"); }
-        check(slots.getScheduleByDate(date(day(1))).get(0).getScheduleId()==locked,"locked slot retained");
-        check(slots.getScheduleByDate(date(day(2))).get(0).getScheduleId()==later,"later slot retained");
-        check(slots.getScheduleByDate(date(today)).get(0).getScheduleId()==original,"earlier day rolled back too");
+        slot(id,today+900*MINUTE,30,false);
+        // A lock above the daily limit (60 min locked, 30 min/day) is kept and the week still plans;
+        // that day just gets no further automatic work (C4).
+        plan();
+        List<ScheduleItem> first=slots.getScheduleByDate(date(day(1)));
+        check(first.size()==1 && first.get(0).getScheduleId()==locked && first.get(0).isManuallyEdited(),"locked slot retained alone on its day");
+        check(!slots.getScheduleByDate(date(day(2))).isEmpty(),"later days still planned");
         tasks.deleteTask(id);
     }
     private static void deadlineAndFixed() {

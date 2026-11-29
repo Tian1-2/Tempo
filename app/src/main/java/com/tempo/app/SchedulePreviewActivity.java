@@ -696,9 +696,14 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             if ("CANCELLED".equals(item.getStatus()) || ScheduleItem.PAST_PLAN.equals(item.getStatus())
                     || item.getTaskId() != task.getTaskId() || item.getStartTime() < block.startMillis
                     || item.getEndTime() > block.endMillis) continue;
-            TextView edit = detailAction(clock(item.getStartTime()) + "—" + clock(item.getEndTime())
-                    + (item.isManuallyEdited() ? "  adjusted  ›" : "  suggested  ›"), BG);
-            edit.setOnClickListener(v -> { detail.dismiss(); editSessionTimeTyped(task, item); });
+            // Only a planned slot that is not over yet can be moved; saving anything else would fail.
+            boolean editable = "PLANNED".equals(item.getStatus()) && !"COMPLETED".equals(task.getStatus())
+                    && item.getEndTime() > System.currentTimeMillis();
+            String state = !editable ? ("COMPLETED".equals(item.getStatus()) ? "  done" : "  past")
+                    : item.isManuallyEdited() ? "  adjusted  ›" : "  suggested  ›";
+            TextView edit = detailAction(clock(item.getStartTime()) + "—" + clock(item.getEndTime()) + state, BG);
+            if (editable) edit.setOnClickListener(v -> { detail.dismiss(); editSessionTimeTyped(task, item); });
+            else { edit.setEnabled(false); edit.setAlpha(0.6f); }
             body.addView(edit); spacerIn(body, 8);
         }
         spacerIn(body, 9);
@@ -919,5 +924,6 @@ public class SchedulePreviewActivity extends AppCompatActivity {
     private void spacer(int height) { spacerIn(content, height); }
     private void spacerIn(LinearLayout parent, int height) { View v = new View(this); parent.addView(v, new LinearLayout.LayoutParams(1, dp(height))); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private String clock(long millis) { return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(millis)); }
+    /** Always ASCII digits: the edit fields parse HH:mm, which fails on e.g. Arabic-Indic digits. */
+    private String clock(long millis) { return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(millis)); }
 }
