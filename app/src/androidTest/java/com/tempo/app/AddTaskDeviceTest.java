@@ -85,4 +85,17 @@ public class AddTaskDeviceTest {
         }
         assertEquals("two separate add actions, two tasks with the same name", 2, saved(title));
     }
+
+    /** P3-R20: an estimate beyond a week is refused before anything is saved. */
+    @Test public void outOfRangeEstimateSavesNothing() throws Exception {
+        try (ActivityScenario<AddTaskActivity> page = ActivityScenario.launch(AddTaskActivity.class)) {
+            fill(title);
+            Espresso.onView(ViewMatchers.withHint("min")).perform(ViewActions.replaceText("20000"));
+            Espresso.closeSoftKeyboard();
+            Espresso.onView(ViewMatchers.withText("Save and plan")).perform(ViewActions.click());
+            Thread.sleep(1500);
+            assertEquals("nothing saved", 0, saved(title));
+            Espresso.onView(ViewMatchers.withText("Save and plan")).check(androidx.test.espresso.assertion.ViewAssertions.matches(ViewMatchers.isEnabled()));
+        }
+    }
 }

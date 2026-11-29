@@ -57,9 +57,6 @@ public final class TaskFeedbackActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         // Back is ignored while a save is in flight (dispatcher: also works on Android 16+).
-        getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){
-            @Override public void handleOnBackPressed(){if(!saving)finish();}
-        });
         NAVY = getColor(R.color.insights_navy);
         MUTED = getColor(R.color.insights_muted);
         BLUE = getColor(R.color.insights_blue);

@@ -122,6 +122,24 @@ public final class ScheduleRobustnessCheck {
         check(capacity != null && capacity.contains("75 min"), "R07: more locked time than the daily limit asks first: " + capacity);
     }
 
+    /** P3-R20: the largest allowed estimate, and larger legacy values, plan quickly and report the rest. */
+    private static void hugeTasks() {
+        for (int minutes : new int[]{10_080, 1_000_000}) {
+            reset();
+            int id = task(minutes, 0);
+            long started = System.nanoTime();
+            ScheduleGenerator.Result r = plan();
+            long millis = (System.nanoTime() - started) / 1_000_000L;
+            int missing = 0; for (ScheduleGenerator.UnscheduledTask u : r.unscheduledTasks) if (u.taskId == id) missing += u.remainingMinutes;
+            int planned = 0;
+            for (int i = 0; i < 8; i++) for (ScheduleItem item : slots.getScheduleByDate(date(day(i))))
+                if (item.getTaskId() == id && "PLANNED".equals(item.getStatus()) && item.getEndTime() > System.currentTimeMillis())
+                    planned += (item.getEndTime() - Math.max(item.getStartTime(), System.currentTimeMillis())) / MINUTE;
+            check(millis < 60_000 && planned + missing == minutes && planned <= 7 * 240,
+                    "R20: " + minutes + " min plans within the daily limits and reports the rest (" + planned + " + " + missing + ", " + millis + " ms)");
+        }
+    }
+
     /** C5: a manual edit outside wake-up and bedtime is rejected up front. */
     private static void editOutsideRoutine() {
         reset();
@@ -188,7 +206,7 @@ public final class ScheduleRobustnessCheck {
         helper = RepositoryProvider.getDatabaseHelper(); tasks = new TaskDao(helper); slots = new ScheduleDao(helper);
         Calendar c = Calendar.getInstance(); c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0);
         today = c.getTimeInMillis();
-        try { breakBeforeLock(); staleLocks(); editOutsideRoutine(); noFragments(); shortFocus(); constraintNotices(); }
+        try { breakBeforeLock(); staleLocks(); editOutsideRoutine(); noFragments(); shortFocus(); constraintNotices(); hugeTasks(); }
         finally { helper.close(); }
         System.out.println("PASS: " + checks + " scheduling robustness assertions (C3–C7) on real SQLite.");
     }

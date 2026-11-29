@@ -150,19 +150,29 @@ public class SchedulePreviewActivity extends AppCompatActivity {
                     @Override public void onSuccess(List<ScheduleItem> rows) {
                         if (requestedDay != selectedDayMillis || request != loadSequence || isFinishing() || isDestroyed()) return;
                         schedule.clear(); schedule.addAll(rows);
+                        if (LOAD_FAILED.equals(planError)) planError = null;
                         if (pendingJumpDay == requestedDay) { jumpToTime = true; pendingJumpDay = Long.MIN_VALUE; }
                         render();
                         loadPlanState(requestedDay, request);
                     }
-                    @Override public void onError(Exception error) {
-                        if (requestedDay == selectedDayMillis && request == loadSequence && !isFinishing() && !isDestroyed()) render();
-                    }
+                    @Override public void onError(Exception error) { showLoadFailure(requestedDay, request); }
                 });
             }
-            @Override public void onError(Exception error) {
-                if (requestedDay == selectedDayMillis && request == loadSequence && !isFinishing() && !isDestroyed()) render();
-            }
+            @Override public void onError(Exception error) { showLoadFailure(requestedDay, request); }
         });
+    }
+
+    /**
+     * The selected day could not be read (P3-R17): rows of the previously shown day must not appear
+     * under this date, so the timeline is emptied and an error with the reason is shown instead.
+     */
+    private static final String LOAD_FAILED = "Couldn't load this day's plan. Leave the page and open it again to retry.";
+    private void showLoadFailure(long requestedDay, long request) {
+        if (requestedDay != selectedDayMillis || request != loadSequence || isFinishing() || isDestroyed()) return;
+        schedule.clear();
+        tasks.clear();
+        planError = LOAD_FAILED;
+        render();
     }
 
     /** A stale plan (P1-08) is still shown, marked as possibly out of date until a re-plan succeeds. */

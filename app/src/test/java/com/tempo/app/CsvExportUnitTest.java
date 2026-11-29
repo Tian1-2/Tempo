@@ -22,4 +22,18 @@ public class CsvExportUnitTest {
         assertEquals("'=SUM(A1:A3)", CsvExport.escape("=SUM(A1:A3)"));
         assertEquals("'@cmd", CsvExport.escape("@cmd"));
     }
+
+    /** P3-R18: more formula triggers are neutralised; numbers, BOM-safe text and RFC 4180 quoting still work. */
+    @org.junit.Test public void moreFormulaTriggersAreNeutralised() {
+        assertEquals("'\t=1+1", CsvExport.escape("\t=1+1"));
+        assertEquals("\"'\r=1+1\"", CsvExport.escape("\r=1+1"));
+        // leading spaces before a formula, and RFC 4180 quoting of the inner quotes
+        assertEquals("\"'  =HYPERLINK(\"\"x\"\")\"", CsvExport.escape("  =HYPERLINK(\"x\")"));
+        assertEquals("'\uFF1D1+1", CsvExport.escape("\uFF1D1+1"));
+        assertEquals("'-cmd", CsvExport.escape("-cmd"));
+        assertEquals("-5", CsvExport.escape("-5"));
+        assertEquals("2.5", CsvExport.escape("2.5"));
+        assertEquals("中文 笔记", CsvExport.escape("中文 笔记"));
+        assertEquals("\"'=A1,B1\"", CsvExport.escape("=A1,B1"));
+    }
 }

@@ -59,6 +59,7 @@ public class AddTaskActivity extends AppCompatActivity {
     private String category = com.tempo.app.ui.Categories.first();
     private int difficulty = 3, importance = 3;
     private String scheduleNote;
+    static final int MAX_ESTIMATE_MINUTES = 10_080;
     /**
      * P1-06: identifies this add-task action across rotation and process death, so saving it again
      * returns the task it already created. A new page (a new action) gets a new token.
@@ -357,7 +358,9 @@ public class AddTaskActivity extends AppCompatActivity {
         try { expected = Integer.parseInt(estimate.getText().toString().trim()); }
         catch (NumberFormatException error) { message("Enter the estimated duration."); return; }
         if (name.isEmpty()) { title.setError("Enter a task name"); title.requestFocus(); return; }
-        if (expected <= 0) { message("The estimated duration must be above 0."); return; }
+        // Same limit as remaining time elsewhere (1–10080 min = one week); larger values were only
+        // ever typos and would fill every day of the plan (P3-R20).
+        if (expected <= 0 || expected > MAX_ESTIMATE_MINUTES) { message("Enter an estimated duration from 1 to " + MAX_ESTIMATE_MINUTES + " minutes."); return; }
         long due = 0;
         String dueText = deadline.getText().toString().trim();
         if (!dueText.isEmpty()) {

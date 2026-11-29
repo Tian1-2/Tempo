@@ -118,21 +118,39 @@ public class FocusSessionDeviceTest {
             try (ActivityScenario<FocusTimerActivity> page = ActivityScenario.launch(timer())) {
                 Espresso.onView(ViewMatchers.withText("Start focus")).perform(ViewActions.click());
                 if (close) page.close(); else page.recreate();
-                assertTrue(DeviceTestSupport.eventually(5000, () -> true));
-                Thread.sleep(1500); // let the learning thread finish whatever it was doing
+                // Settled: the in-flight request either claimed (session and snapshot) or did nothing.
+                assertTrue((close ? "closed" : "rotated") + ": the start request settles consistently",
+                        DeviceTestSupport.eventually(8000, () -> (FocusSessionState.owner(prefs) == taskId) == hasSnapshot()));
+                Thread.sleep(1000);
                 boolean owned = FocusSessionState.owner(prefs) == taskId;
-                assertEquals((close ? "closed" : "rotated") + ": a session exists exactly when its snapshot does",
+                assertEquals((close ? "closed" : "rotated") + ": still consistent a second later (no late claim)",
                         owned, hasSnapshot());
                 if (!close && owned) {
                     long started = prefs.getLong("started", 0);
                     String token = FocusSessionState.token(prefs);
                     try (ActivityScenario<FocusTimerActivity> again = ActivityScenario.launch(timer())) {
-                        DeviceTestSupport.eventually(2000, () -> true);
+                        // launch() returns once the page is resumed and has drawn its first state.
                         assertEquals("reopening the timer does not restart it", started, prefs.getLong("started", 0));
                         assertEquals(token, FocusSessionState.token(prefs));
                     }
                 }
             }
+        }
+    }
+
+    /** P1-R02: a timer that really started is not lost or restarted by rotating its page. */
+    @Test public void startedTimerSurvivesRotation() throws Exception {
+        try (ActivityScenario<FocusTimerActivity> page = ActivityScenario.launch(timer())) {
+            Espresso.onView(ViewMatchers.withText("Start focus")).perform(ViewActions.click());
+            assertTrue("the timer starts", DeviceTestSupport.eventually(8000, () -> FocusSessionState.isRunning(prefs) && hasSnapshot()));
+            long started = prefs.getLong("started", 0);
+            String token = FocusSessionState.token(prefs);
+            page.recreate();
+            Thread.sleep(1000);
+            assertTrue("still running after rotation", FocusSessionState.isRunning(prefs));
+            assertEquals("same start", started, prefs.getLong("started", 0));
+            assertEquals("same session", token, FocusSessionState.token(prefs));
+            Espresso.onView(ViewMatchers.withText("Pause")).check(androidx.test.espresso.assertion.ViewAssertions.matches(ViewMatchers.isDisplayed()));
         }
     }
 
