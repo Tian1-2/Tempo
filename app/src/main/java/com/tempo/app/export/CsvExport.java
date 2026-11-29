@@ -18,7 +18,7 @@ public final class CsvExport {
     private CsvExport() {}
 
     public static String build(SQLiteDatabase db) {
-        StringBuilder out = new StringBuilder("﻿"); // byte-order mark: Excel then reads UTF-8 (e.g. Chinese) correctly
+        StringBuilder out = new StringBuilder("\uFEFF"); // byte-order mark: Excel then reads UTF-8 (e.g. Chinese) correctly
         line(out, HEADER);
         SimpleDateFormat day = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
         SimpleDateFormat clock = new SimpleDateFormat("HH:mm", Locale.US);

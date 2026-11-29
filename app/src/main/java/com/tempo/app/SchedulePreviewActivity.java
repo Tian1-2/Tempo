@@ -698,7 +698,8 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             if ("CANCELLED".equals(item.getStatus()) || ScheduleItem.PAST_PLAN.equals(item.getStatus())
                     || item.getTaskId() != task.getTaskId() || item.getStartTime() < block.startMillis
                     || item.getEndTime() > block.endMillis) continue;
-            boolean slotEditable = taskEditable && "PLANNED".equals(item.getStatus());
+            boolean slotEditable = taskEditable && "PLANNED".equals(item.getStatus())
+                    && item.getEndTime() > System.currentTimeMillis();
             String tag = "COMPLETED".equals(item.getStatus()) ? "  completed"
                     : item.isManuallyEdited() ? "  adjusted" : "  suggested";
             TextView edit = detailAction(clock(item.getStartTime()) + "—" + clockEnd(item.getEndTime())

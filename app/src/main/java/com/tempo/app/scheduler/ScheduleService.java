@@ -77,27 +77,14 @@ public final class ScheduleService {
         List<Interval> blocked = new ArrayList<>(constraints.fixedBusyIntervals);
         long earliest = Math.max(day.start, Math.floorDiv(now + MINUTE - 1, MINUTE) * MINUTE);
         if (day.start > now) earliest = day.start;
-        List<ScheduleGenerator.Session> lockedHere = ScheduleModelAdapter.lockedSessions(existing, earliest);
-        // A slot only counts as missed once it is MISSED_AFTER_MINUTES past its start; until then
-        // the user may simply be starting late, and moving it every minute would look jumpy.
-        long keepFrom = earliest - MISSED_AFTER_MINUTES * MINUTE;
-        if (keepUpcoming) lockedHere.addAll(ScheduleModelAdapter.upcomingAutoSessions(existing, keepFrom));
+        // Completed and manual past slots remain; their following break is reserved further down,
+        // once the locked slots are known.
+        List<ScheduleItem> reserved = new ArrayList<>();
         for (ScheduleItem item : existing) {
             if (ScheduleItem.PAST_PLAN.equals(item.getStatus()) || "CANCELLED".equals(item.getStatus())
                     || ("PLANNED".equals(item.getStatus()) && !item.isManuallyEdited())) continue;
             if ("COMPLETED".equals(item.getStatus()) || "SKIPPED".equals(item.getStatus()) || item.getStartTime() < earliest) {
-                // Completed and manual past slots remain; reserve their following break too,
-                // trimmed so a trailing break never collides with an adjacent locked slot.
-                long itemStart = Math.max(day.start, item.getStartTime());
-                long itemEnd = Math.min(day.end, item.getEndTime());
-                if (itemStart >= itemEnd) continue;
-                long endWithBreak = Math.min(day.end, itemEnd + profile.getBreakDuration() * MINUTE);
-                for (ScheduleGenerator.Session lockedSession : lockedHere) {
-                    if (lockedSession.interval.start < endWithBreak && lockedSession.interval.end > itemEnd) {
-                        endWithBreak = Math.min(endWithBreak, Math.max(itemEnd, lockedSession.interval.start));
-                    }
-                }
-                blocked.add(new Interval(itemStart, endWithBreak));
+                reserved.add(item);
             }
         }
         List<Task> pending = RepositoryProvider.getTaskRepository().getPendingTasksSync();
@@ -110,6 +97,11 @@ public final class ScheduleService {
         Map<Long, Integer> ongoingMinutes = ScheduleModelAdapter.ongoingMinutes(existing, earliest);
         for (int minutes : ongoingMinutes.values()) usedToday += minutes;
         int capacity = (int) Math.max(0, profile.getDailyCapacity() - usedToday);
+        List<ScheduleGenerator.Session> lockedHere = ScheduleModelAdapter.lockedSessions(existing, earliest);
+        // A slot only counts as missed once it is MISSED_AFTER_MINUTES past its start; until then
+        // the user may simply be starting late, and moving it every minute would look jumpy.
+        long keepFrom = earliest - MISSED_AFTER_MINUTES * MINUTE;
+        if (keepUpcoming) lockedHere.addAll(ScheduleModelAdapter.upcomingAutoSessions(existing, keepFrom));
         Map<Long, Integer> lockedMinutes = new HashMap<>();
         for (ScheduleGenerator.Session s : lockedHere) {
             lockedMinutes.merge(s.taskId, (int) ((s.interval.end - s.interval.start) / MINUTE), Integer::sum);
@@ -124,6 +116,10 @@ public final class ScheduleService {
                 alreadyPlanned, lockedMinutes);
         Set<Long> pendingIds = new HashSet<>();
         for (ScheduleGenerator.Task task : tasks) pendingIds.add(task.id);
+        for (ScheduleItem item : reserved) {
+            Interval kept = withBreak(item, profile.getBreakDuration(), day.end, lockedHere);
+            if (kept != null) blocked.add(kept);
+        }
         List<ScheduleGenerator.Session> locked = new ArrayList<>();
         int lockedTotal = 0;
         for (ScheduleGenerator.Session session : lockedHere) {
@@ -131,22 +127,37 @@ public final class ScheduleService {
             if (pendingIds.contains(session.taskId)) {
                 locked.add(session);
                 lockedTotal += (int) ((session.interval.end - session.interval.start) / MINUTE);
-            } else {
-                blocked.add(session.interval);
-            }
+            } else blocked.add(session.interval);
         }
-        // An earlier overrun today must not abort valid locked slots that fit within dailyCapacity.
-        int dayLimit = Math.max(capacity, Math.min(lockedTotal, profile.getDailyCapacity()));
+        // Time already recorded today (or a lowered daily limit) can leave less capacity than the
+        // slots the user locked. Keep those slots; the generator then adds no further work today.
+        int maxTaskMinutes = Math.max(capacity, lockedTotal);
         ScheduleGenerator.Request request = new ScheduleGenerator.Request(day, earliest,
                 tasks,
                 Collections.singletonList(new Interval(wake, sleep)), blocked,
                 locked, constraints.productiveWindows,
-                profile.getFocusDuration(), profile.getBreakDuration(), dayLimit);
+                profile.getFocusDuration(), profile.getBreakDuration(), maxTaskMinutes);
         ScheduleGenerator.Result result = new ScheduleGenerator().generate(request);
         List<ScheduleItem> fresh = ScheduleModelAdapter.newScheduleItems(date, result);
         if (keepUpcoming) schedules.replaceMissedGeneratedForDateSync(date, fresh, keepFrom);
         else schedules.replaceGeneratedForDateSync(date, fresh, Long.MIN_VALUE);
         return result;
+    }
+
+    /**
+     * A kept slot plus the break after it. The break is shortened where a locked slot starts
+     * inside it: slots edited by hand may sit back to back, and a slot finished early ends sooner
+     * than planned, so the break must not turn into an overlap the generator rejects.
+     */
+    static Interval withBreak(ScheduleItem item, int breakMinutes, long dayEnd,
+                              List<ScheduleGenerator.Session> lockedHere) {
+        long start = item.getStartTime(), end = item.getEndTime();
+        long tailEnd = Math.min(dayEnd, end + breakMinutes * MINUTE);
+        for (ScheduleGenerator.Session session : lockedHere) {
+            if (session.interval.start >= end && session.interval.start < tailEnd) tailEnd = session.interval.start;
+        }
+        tailEnd = Math.max(end, tailEnd);
+        return start < tailEnd ? new Interval(start, tailEnd) : null;
     }
 
     /** On a light refresh, an untouched automatic slot is re-placed this long after its start. */
@@ -191,6 +202,7 @@ public final class ScheduleService {
         android.database.sqlite.SQLiteDatabase db = RepositoryProvider.getDatabaseHelper().getWritableDatabase();
         db.beginTransaction();
         try {
+            releaseConflictingLocks(dates, provider, now);
             LearningStore learning = new LearningStore(RepositoryProvider.getDatabaseHelper());
             learning.refreshPredictions(now);
             checkFutureLocks(learning, now);
@@ -209,6 +221,52 @@ public final class ScheduleService {
             db.setTransactionSuccessful();
             return combined;
         } finally { db.endTransaction(); }
+    }
+
+    /**
+     * A slot locked by hand can stop fitting after the routine, the weekly commitments or the task
+     * deadline change. Kept as a lock it would make every re-plan of the week fail, so it becomes an
+     * automatic slot again and is placed anew. Returns the number of released slots.
+     */
+    static int releaseConflictingLocks(List<String> dates, ScheduleConstraintsProvider provider, long now) {
+        UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
+        if (profile == null) return 0;
+        android.database.sqlite.SQLiteDatabase db = RepositoryProvider.getDatabaseHelper().getWritableDatabase();
+        List<Long> release = new ArrayList<>();
+        for (String date : dates) {
+            long wake, sleep;
+            try {
+                Calendar start = parseDate(date);
+                wake = atTime(start, profile.getWakeTime());
+                sleep = atTime(start, profile.getSleepTime());
+            } catch (IllegalArgumentException invalidRoutine) {
+                return 0; // planDay reports an invalid routine itself
+            }
+            List<Interval> busy = null;
+            try (Cursor c = db.rawQuery("SELECT s.schedule_id, s.start_time, s.end_time, t.deadline "
+                    + "FROM schedule_items s JOIN tasks t ON t.task_id = s.task_id "
+                    + "WHERE s.scheduled_date = ? AND s.status = 'PLANNED' AND s.is_manually_edited = 1 "
+                    + "AND s.start_time >= ? AND t.archived = 0 AND t.status IN ('PENDING','IN_PROGRESS')",
+                    new String[]{date, String.valueOf(now)})) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0), start = c.getLong(1), end = c.getLong(2), deadline = c.getLong(3);
+                    boolean conflict = start < wake || end > sleep || (deadline > 0 && end > deadline);
+                    if (!conflict) {
+                        if (busy == null) busy = provider.getForDate(date).fixedBusyIntervals;
+                        for (Interval block : busy) if (start < block.end && block.start < end) { conflict = true; break; }
+                    }
+                    if (conflict) release.add(id);
+                }
+            }
+        }
+        for (long id : release) {
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put("is_manually_edited", 0);
+            db.update("schedule_items", values, "schedule_id = ?", new String[]{String.valueOf(id)});
+        }
+        if (!release.isEmpty()) android.util.Log.i("ScheduleService", "Released " + release.size()
+                + " locked slot(s) that no longer fit the routine, commitments or deadline");
+        return release.size();
     }
 
     /** Feedback or an older installation can leave more time locked than the task still needs. */

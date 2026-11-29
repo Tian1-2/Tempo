@@ -31,10 +31,12 @@ public class RepositoryProvider {
         synchronized (RepositoryProvider.class) {
             if (helper == null) {
                 AppDatabaseHelper created = new AppDatabaseHelper(context.getApplicationContext());
-                helper = created;
                 taskRepository = new TaskRepository(new TaskDao(created), new TaskFeedbackDao(created), DB_EXECUTOR);
                 scheduleRepository = new ScheduleRepository(new ScheduleDao(created), DB_EXECUTOR);
                 userProfileRepository = new UserProfileRepository(new UserProfileDao(created), DB_EXECUTOR);
+                // Published last: a thread that skips the lock because helper is set must also
+                // see the repositories (otherwise getTaskRepository() could throw during startup).
+                helper = created;
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     DB_EXECUTOR.execute(() -> com.tempo.app.ui.Categories.reload(created));
                 } else {

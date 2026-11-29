@@ -6,6 +6,7 @@ public abstract class SQLiteOpenHelper implements AutoCloseable {
     public SQLiteDatabase getWritableDatabase(){if(db==null){db=new SQLiteDatabase();onConfigure(db);onCreate(db);}return db;}
     public SQLiteDatabase getReadableDatabase(){return getWritableDatabase();}
     public void onConfigure(SQLiteDatabase db) { }
+    public void setWriteAheadLoggingEnabled(boolean enabled) { }
     public abstract void onCreate(SQLiteDatabase db);
     public abstract void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion);
     public void close(){if(db!=null)db.close();}

@@ -56,6 +56,10 @@ public final class TaskFeedbackActivity extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // Back is ignored while a save is in flight (dispatcher: also works on Android 16+).
+        getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){
+            @Override public void handleOnBackPressed(){if(!saving)finish();}
+        });
         NAVY = getColor(R.color.insights_navy);
         MUTED = getColor(R.color.insights_muted);
         BLUE = getColor(R.color.insights_blue);
@@ -229,7 +233,6 @@ public final class TaskFeedbackActivity extends AppCompatActivity {
         try {long value=Long.parseLong(minutes.getText().toString());total.setText("Previously recorded: "+previousMinutes+" min\nRecorded total after saving: "+(previousMinutes+value)+" min");}
         catch(NumberFormatException e){total.setText("Previously recorded: "+previousMinutes+" min");}
     }
-    @Override public void onBackPressed(){if(!saving)super.onBackPressed();}
     @Override protected void onSaveInstanceState(Bundle out){
         out.putString("minutes",minutes.getText().toString());out.putString("remaining",remaining.getText().toString());
         out.putBoolean("complete",complete.isChecked());out.putInt("rating",rating.getSelectedItemPosition());
