@@ -58,6 +58,51 @@ public class TaskDao {
         return id;
     }
 
+    /**
+     * V9: one row per completed "add task" action (P1-06). The token is created by the add-task page
+     * and kept across rotation and process death, so repeating the same action returns the task it
+     * already created instead of inserting another; tasks themselves are never matched by name.
+     */
+    public static void createSubmissionTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS task_submissions (token TEXT PRIMARY KEY, "
+                + "task_id INTEGER NOT NULL, created_at INTEGER NOT NULL, "
+                + "FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE CASCADE)");
+    }
+
+    /**
+     * Creates the task for {@code submissionToken} at most once: the task row and the token row are
+     * written in one transaction, and a token seen before returns its existing task id. A failed
+     * insert writes neither, so the same token can be retried.
+     */
+    public long insertTask(Task task, String submissionToken) {
+        if (submissionToken == null || submissionToken.trim().isEmpty()) throw new IllegalArgumentException("Submission ID is missing.");
+        SQLiteDatabase db = dbHelper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            long existing = taskIdForSubmission(submissionToken);
+            if (existing > 0) { db.setTransactionSuccessful(); return existing; }
+            long id = insertTask(task);
+            if (id <= 0) throw new IllegalStateException("Could not save the task.");
+            ContentValues receipt = new ContentValues();
+            receipt.put("token", submissionToken);
+            receipt.put("task_id", id);
+            receipt.put("created_at", System.currentTimeMillis());
+            db.insertOrThrow("task_submissions", null, receipt);
+            db.setTransactionSuccessful();
+            return id;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    /** The task created by {@code submissionToken}, or -1 if that action has not been saved. */
+    public long taskIdForSubmission(String submissionToken) {
+        try (Cursor c = dbHelper.getReadableDatabase().rawQuery(
+                "SELECT task_id FROM task_submissions WHERE token = ?", new String[]{submissionToken})) {
+            return c.moveToFirst() ? c.getLong(0) : -1;
+        }
+    }
+
     // ---------- READ: all ----------
     public List<Task> getAllTasks() { return listTasks(false); }
 

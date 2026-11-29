@@ -17,6 +17,7 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
      * actual schema instead of trusting the version number.
      */
     // V7: indexes; V8: fixed_commitments table; V9: schedule_state (stale-plan revision + triggers)
+    // and task_submissions (one task per add-task action)
     private static final int DATABASE_VERSION = 9;
 
     public AppDatabaseHelper(Context context) {
@@ -101,6 +102,7 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
         CategoryDao.createTable(db);
         FixedCommitmentDao.createTable(db);
         createIndexes(db);
+        TaskDao.createSubmissionTable(db);
         com.tempo.app.scheduler.ScheduleState.createTable(db);
     }
 
@@ -123,8 +125,9 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
         moveFixedEventsToProfile(db);
         FixedCommitmentDao.moveFromProfile(db); // V8: profile text → fixed_commitments rows
         createIndexes(db);
-        // V9: created after every table it watches exists; idempotent, starts dirty so the first
-        // launch after the upgrade plans once.
+        // V9: add-task receipts (P1-06), then the stale-plan state, created after every table it
+        // watches exists; both idempotent. The state starts dirty, so the first launch plans once.
+        TaskDao.createSubmissionTable(db);
         com.tempo.app.scheduler.ScheduleState.createTable(db);
     }
 

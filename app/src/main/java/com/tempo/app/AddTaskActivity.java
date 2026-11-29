@@ -59,6 +59,14 @@ public class AddTaskActivity extends AppCompatActivity {
     private String category = com.tempo.app.ui.Categories.first();
     private int difficulty = 3, importance = 3;
     private String scheduleNote;
+    /**
+     * P1-06: identifies this add-task action across rotation and process death, so saving it again
+     * returns the task it already created. A new page (a new action) gets a new token.
+     */
+    private String submissionToken;
+    private boolean submitting, planned;
+    private long savedTaskId = -1;
+    private String savedTitle;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -67,6 +75,14 @@ public class AddTaskActivity extends AppCompatActivity {
         learning = new LearningRepository(this);
         selectedDayMillis = getIntent().getLongExtra("selectedDayMillis", System.currentTimeMillis());
         editingTaskId = getIntent().getIntExtra("taskId", -1);
+        if (editingTaskId <= 0) {
+            submissionToken = state != null ? state.getString("submissionToken") : null;
+            if (submissionToken == null) submissionToken = java.util.UUID.randomUUID().toString();
+            if (state != null) {
+                submitting = state.getBoolean("submitting"); planned = state.getBoolean("planned");
+                savedTaskId = state.getLong("savedTaskId", -1); savedTitle = state.getString("savedTitle");
+            }
+        }
         getWindow().setStatusBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(com.tempo.app.ui.Ui.isDark() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         getWindow().setNavigationBarColor(BG);
@@ -205,7 +221,33 @@ public class AddTaskActivity extends AppCompatActivity {
         save.setOnClickListener(v -> saveTask());
         footer.addView(save, new LinearLayout.LayoutParams(-1, dp(54)));
         page.addView(footer);
-        if (editingTaskId > 0) loadTask(); else restoreDraft();
+        if (editingTaskId > 0) loadTask(); else { restoreDraft(); recoverSubmission(); }
+    }
+
+    /**
+     * The page was rebuilt (rotation, process death) while or after saving. The lookup runs on the
+     * database thread after any insert that was already queued, so it sees a save that committed: the
+     * page then continues with that task (planning it if that had not finished). If nothing was
+     * committed the form is simply enabled again; retrying uses the same token and cannot duplicate.
+     */
+    private void recoverSubmission() {
+        if (!submitting && savedTaskId <= 0) return;
+        save.setEnabled(false); save.setText("Saving…");
+        RepositoryProvider.getTaskRepository().findSubmittedTask(submissionToken, new TaskRepository.Callback<Long>() {
+            @Override public void onSuccess(Long id) {
+                if (isFinishing() || isDestroyed()) return;
+                if (id == null || id <= 0 || id > Integer.MAX_VALUE) { submitting = false; savedTaskId = -1; resetSave(); return; }
+                savedTaskId = id; submitting = false;
+                setResult(RESULT_OK);
+                String name = savedTitle != null ? savedTitle : title.getText().toString().trim();
+                if (planned) showRecommendation((int) (long) id, name);
+                else { save.setText("Scheduling…"); refreshLearning(() -> scheduleAndShow((int) (long) id, name)); }
+            }
+            @Override public void onError(Exception error) {
+                if (isFinishing() || isDestroyed()) return;
+                submitting = false; message("Could not check the saved task: " + error.getMessage()); resetSave();
+            }
+        });
     }
 
     private void renderCategories() {
@@ -302,6 +344,10 @@ public class AddTaskActivity extends AppCompatActivity {
         out.putString("draftTitle",title.getText().toString());out.putString("draftDescription",description.getText().toString());
         out.putString("draftEstimate",estimate.getText().toString());out.putString("draftDeadline",deadline.getText().toString());
         out.putString("draftCategory",category);out.putString("draftType",selectedType());out.putInt("draftDifficulty",difficulty);out.putInt("draftImportance",importance);
+        if (submissionToken != null) {
+            out.putString("submissionToken", submissionToken); out.putBoolean("submitting", submitting);
+            out.putBoolean("planned", planned); out.putLong("savedTaskId", savedTaskId); out.putString("savedTitle", savedTitle);
+        }
         super.onSaveInstanceState(out);
     }
 
@@ -346,14 +392,29 @@ public class AddTaskActivity extends AppCompatActivity {
                 public void onError(Exception error) {message(error.getMessage());resetSave();}
             });
         } else {
-            RepositoryProvider.getTaskRepository().addTask(task, new TaskRepository.Callback<Long>() {
+            if (savedTaskId > 0) { // already saved by this action (e.g. Save tapped again after a rebuild)
+                setResult(RESULT_OK); save.setText("Scheduling…");
+                int id = (int) savedTaskId;
+                refreshLearning(() -> scheduleAndShow(id, task.getTitle()));
+                return;
+            }
+            submitting = true; savedTitle = task.getTitle();
+            RepositoryProvider.getTaskRepository().addTask(task, submissionToken, new TaskRepository.Callback<Long>() {
                 @Override public void onSuccess(Long id) {
+                    submitting = false;
                     if (id == null || id <= 0 || id > Integer.MAX_VALUE) { message("Could not save the task."); resetSave(); return; }
+                    savedTaskId = id;
+                    // A page destroyed meanwhile stops here; its rebuilt page finds the task by token.
+                    if (isFinishing() || isDestroyed()) return;
                     setResult(RESULT_OK);
                     save.setText("Scheduling…");
                     refreshLearning(() -> scheduleAndShow((int) (long) id, task.getTitle()));
                 }
-                @Override public void onError(Exception error) { message("Could not save: " + error.getMessage()); resetSave(); }
+                @Override public void onError(Exception error) {
+                    submitting = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    message("Could not save: " + error.getMessage()); resetSave();
+                }
             });
         }
     }
@@ -420,12 +481,14 @@ public class AddTaskActivity extends AppCompatActivity {
         AutoScheduler.replan(AddTaskActivity.this, new AutoScheduler.Listener() {
             @Override public void onScheduled(ScheduleGenerator.Result result) {
                 if (isFinishing() || isDestroyed()) return;
+                planned = true;
                 int left = AutoScheduler.remainingMinutes(result, taskId);
                 scheduleNote = left > 0 ? "Not enough free time in the next " + ScheduleService.HORIZON_DAYS + " days: " + left + " min could not be planned." : null;
                 showRecommendation(taskId, taskTitle);
             }
             @Override public void onFailed(String error) {
                 if (isFinishing() || isDestroyed()) return;
+                planned = true; // the task is saved; the plan stays marked stale and is retried (P1-08)
                 scheduleNote = error;
                 showRecommendation(taskId, taskTitle);
             }

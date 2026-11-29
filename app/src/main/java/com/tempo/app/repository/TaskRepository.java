@@ -41,6 +41,30 @@ public class TaskRepository {
 
     // ==================== Tasks ====================
 
+    /** Creates the task at most once per {@code submissionToken} (P1-06); see TaskDao#insertTask(Task, String). */
+    public void addTask(Task task, String submissionToken, Callback<Long> callback) {
+        executor.execute(() -> {
+            try {
+                long id = taskDao.insertTask(task, submissionToken);
+                mainHandler.post(() -> callback.onSuccess(id));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    /** The task an earlier add-task action created, or -1 (runs after any insert queued before it). */
+    public void findSubmittedTask(String submissionToken, Callback<Long> callback) {
+        executor.execute(() -> {
+            try {
+                long id = taskDao.taskIdForSubmission(submissionToken);
+                mainHandler.post(() -> callback.onSuccess(id));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
     public void addTask(Task task, Callback<Long> callback) {
         executor.execute(() -> {
             try {
