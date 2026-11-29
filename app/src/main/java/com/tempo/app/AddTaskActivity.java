@@ -398,6 +398,7 @@ public class AddTaskActivity extends AppCompatActivity {
                 refreshLearning(() -> scheduleAndShow(id, task.getTitle()));
                 return;
             }
+            if (submitting) return; // a save of this action is already in flight
             submitting = true; savedTitle = task.getTitle();
             RepositoryProvider.getTaskRepository().addTask(task, submissionToken, new TaskRepository.Callback<Long>() {
                 @Override public void onSuccess(Long id) {
