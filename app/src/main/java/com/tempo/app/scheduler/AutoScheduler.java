@@ -72,6 +72,8 @@ public final class AutoScheduler {
      * failed, was blocked by a running timer, or never ran because the app was closed. Called on app
      * start and when Home or the schedule opens. A plan that failed for the current data is not
      * retried again within {@link ScheduleState#RETRY_COOLDOWN_MILLIS} unless the data changes.
+     * When nothing changed but the last successful plan was made on an earlier local day, the
+     * rolling week is brought up to date with a light {@link #refresh}.
      */
     public static void ensureFresh(Context context) {
         final Context appContext = context.getApplicationContext();
@@ -80,8 +82,11 @@ public final class AutoScheduler {
                 RepositoryProvider.init(appContext);
                 ScheduleState.Snapshot state = ScheduleState.read(
                         RepositoryProvider.getDatabaseHelper().getReadableDatabase());
-                if (!state.shouldRetry(System.currentTimeMillis())) return;
-                planNow(appContext, null, false);
+                long now = System.currentTimeMillis();
+                if (state.shouldRetry(now)) planNow(appContext, null, false);
+                // Same data, new local day: a light refresh moves yesterday's leftover work forward and
+                // extends the week, keeping upcoming slots and manual locks (once per day on success).
+                else if (state.needsDailyRefresh(now)) planNow(appContext, null, true);
             } catch (RuntimeException error) {
                 Log.w(TAG, "Could not check whether the plan is up to date", error);
             }

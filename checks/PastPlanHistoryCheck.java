@@ -129,13 +129,14 @@ public final class PastPlanHistoryCheck {
         check(rows(manual, ScheduleItem.PAST_PLAN).isEmpty(), "manual slots are not turned into automatic history");
     }
 
-    /** A failed plan (here: more time locked than the task needs) must leave every row as it was. */
+    /** A failed plan (here: two slots placed by hand overlap) must leave every row as it was. */
     private static void rollback() {
         reset();
-        int id = task(60), small = task(20);
+        int id = task(60), small = task(50), other = task(45);
         int morning = slot(id, today + 540 * MINUTE, today + 600 * MINUTE, false, "PLANNED");
         long later = nowMinute() + 60 * MINUTE;
-        slot(small, later, later + 45 * MINUTE, true, "PLANNED"); // 45 min locked for a 20-min task
+        slot(small, later, later + 45 * MINUTE, true, "PLANNED");
+        slot(other, later + 30 * MINUTE, later + 75 * MINUTE, true, "PLANNED"); // overlaps the slot above
         try { plan(false); throw new AssertionError("expected a planning failure"); }
         catch (IllegalArgumentException expected) { check(true, "plan fails"); }
         check(rows(id, ScheduleItem.PAST_PLAN).isEmpty(), "failed plan converts nothing");

@@ -135,7 +135,7 @@ public final class ScheduleService {
         LearningStore learning = new LearningStore(RepositoryProvider.getDatabaseHelper());
         long now = System.currentTimeMillis();
         learning.refreshPredictions(now);
-        checkFutureLocks(learning, now);
+        logLockConflicts(findLockConflicts(learning, now));
         return planDay(date, constraints, learning, now, keepUpcoming);
     }
 
@@ -291,7 +291,8 @@ public final class ScheduleService {
             releaseConflictingLocks(dates, provider, now);
             LearningStore learning = new LearningStore(RepositoryProvider.getDatabaseHelper());
             learning.refreshPredictions(now);
-            checkFutureLocks(learning, now);
+            // An over-locked task no longer blocks the week (it is planned around, see findLockConflicts).
+            logLockConflicts(findLockConflicts(learning, now));
             if (!keepUpcoming) {
                 // What was planned before now is kept as history; only slots still ahead are cleared.
                 long boundary = Math.floorDiv(now + MINUTE - 1, MINUTE) * MINUTE;
@@ -366,8 +367,34 @@ public final class ScheduleService {
         return release.size();
     }
 
-    /** Feedback or an older installation can leave more time locked than the task still needs. */
-    private static void checkFutureLocks(LearningStore learning, long now) {
+    /**
+     * A task whose slots placed by hand reserve more future time than the task still needs, for
+     * example after partial feedback, a lower estimate, a corrected session or a learned prediction.
+     */
+    public static final class LockConflict {
+        public final int taskId;
+        public final String title;
+        public final int lockedMinutes, remainingMinutes;
+        LockConflict(int taskId, String title, int lockedMinutes, int remainingMinutes) {
+            this.taskId = taskId; this.title = title; this.lockedMinutes = lockedMinutes; this.remainingMinutes = remainingMinutes;
+        }
+        public String describe() {
+            return title + ": " + lockedMinutes + " min placed by you, " + remainingMinutes + " min left";
+        }
+    }
+
+    /** The current over-locked tasks, read on a background thread (Schedule page banner). */
+    public static List<LockConflict> lockConflicts(long now) {
+        return findLockConflicts(new LearningStore(RepositoryProvider.getDatabaseHelper()), now);
+    }
+
+    /**
+     * Over-locked tasks. Planning no longer fails on them: their slots stay where the user put them,
+     * the remaining work is not raised to fit, the task gets no extra automatic time, and every
+     * other task is planned as usual. The Schedule page marks the conflict until the user shortens
+     * the slots ({@link com.tempo.app.database.ScheduleDao#trimExcessLocks}) or the estimate.
+     */
+    static List<LockConflict> findLockConflicts(LearningStore learning, long now) {
         Map<Integer, Integer> locked = new HashMap<>();
         try (Cursor c = RepositoryProvider.getDatabaseHelper().getReadableDatabase().rawQuery(
                 "SELECT task_id,start_time,end_time FROM schedule_items WHERE status='PLANNED' "
@@ -375,15 +402,23 @@ public final class ScheduleService {
             while (c.moveToNext()) locked.merge(c.getInt(0),
                     ScheduleEditRules.futureMinutes(c.getLong(1), c.getLong(2), now), Integer::sum);
         }
-        if (locked.isEmpty()) return;
+        List<LockConflict> conflicts = new ArrayList<>();
+        if (locked.isEmpty()) return conflicts;
         List<Task> pending = RepositoryProvider.getTaskRepository().getPendingTasksSync();
         UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
         Map<Integer, Integer> remaining = learning.remaining(pending, profile == null ? 25 : profile.getFocusDuration());
         for (Task task : pending) {
             int minutes = locked.getOrDefault(task.getTaskId(), 0);
             int left = remaining.get(task.getTaskId());
-            if (minutes > left) throw new IllegalArgumentException(task.getTitle() + " has " + left
-                    + " min remaining and " + minutes + " min locked. Open a locked slot to shorten it or update the remaining estimate.");
+            if (minutes > left) conflicts.add(new LockConflict(task.getTaskId(), task.getTitle(), minutes, left));
+        }
+        return conflicts;
+    }
+
+    private static void logLockConflicts(List<LockConflict> conflicts) {
+        for (LockConflict conflict : conflicts) {
+            try { android.util.Log.i("ScheduleService", "Lock conflict kept: " + conflict.describe()); }
+            catch (RuntimeException ignored) { /* plain JVM checks have no Android log */ }
         }
     }
 

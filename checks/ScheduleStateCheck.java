@@ -94,10 +94,15 @@ public final class ScheduleStateCheck {
         check(!dirty(), "a later successful plan clears it");
 
         // An old revision fails while a newer one already exists: the newer one is retried at once.
-        int small = (int) tasks.insertTask(new Task("Tiny lock", "Life", 10, 3, 3, 0));
+        // Failure trigger: two slots placed by hand overlap (an over-locked task no longer fails, Bug 01).
+        int small = (int) tasks.insertTask(new Task("Tiny lock", "Life", 60, 3, 3, 0));
+        int overlap = (int) tasks.insertTask(new Task("Tiny overlap", "Life", 60, 3, 3, 0));
         ScheduleItem lock = new ScheduleItem(); lock.setTaskId(small); lock.setScheduledDate(date(day(3)));
         lock.setStartTime(day(3) + 600 * MINUTE); lock.setEndTime(day(3) + 660 * MINUTE); lock.setManuallyEdited(true); lock.setStatus("PLANNED");
         slots.insertScheduleItem(lock);
+        ScheduleItem clash = new ScheduleItem(); clash.setTaskId(overlap); clash.setScheduledDate(date(day(3)));
+        clash.setStartTime(day(3) + 630 * MINUTE); clash.setEndTime(day(3) + 690 * MINUTE); clash.setManuallyEdited(true); clash.setStatus("PLANNED");
+        slots.insertScheduleItem(clash);
         ScheduleService failing = new ScheduleService();
         int[] calls = {0};
         // The second call runs inside the planning transaction that is about to fail.
@@ -115,6 +120,7 @@ public final class ScheduleStateCheck {
         check(afterOld.failedRevision < afterOld.revision && afterOld.shouldRetry(System.currentTimeMillis()),
                 "a newer revision is not held back by the older failure");
         slots.deleteScheduleByTaskId(small); tasks.deleteTask(small);
+        slots.deleteScheduleByTaskId(overlap); tasks.deleteTask(overlap);
         plan();
         check(!dirty(), "retry after the rollback succeeds");
     }
@@ -162,12 +168,29 @@ public final class ScheduleStateCheck {
             check(dirty(), "manual slot move"); plan();
             check(!dirty(), "planned again after the move");
 
-            // A failed plan keeps every saved row and stays stale.
-            int c1 = (int) tasks.insertTask(new Task("Tiny", "Life", 10, 3, 3, 0));
+            // More time locked than a task needs no longer fails the week: it is kept and planned around.
+            int over = (int) tasks.insertTask(new Task("Over-locked", "Life", 10, 3, 3, 0));
+            ScheduleItem overLock = new ScheduleItem(); overLock.setTaskId(over); overLock.setScheduledDate(date(day(3)));
+            overLock.setStartTime(day(3) + 600 * MINUTE); overLock.setEndTime(day(3) + 660 * MINUTE);
+            overLock.setManuallyEdited(true); overLock.setStatus("PLANNED");
+            slots.insertScheduleItem(overLock); // 60 min locked for a 10-min task
+            plan();
+            check(!dirty() && state().lastError == null, "an over-locked task does not fail the plan");
+            slots.deleteScheduleByTaskId(over);
+            tasks.deleteTask(over);
+            plan();
+
+            // A failed plan (here: two slots placed by hand overlap) keeps every saved row and stays stale.
+            int c1 = (int) tasks.insertTask(new Task("Tiny", "Life", 60, 3, 3, 0));
+            int c2 = (int) tasks.insertTask(new Task("Tiny two", "Life", 60, 3, 3, 0));
             ScheduleItem lock = new ScheduleItem(); lock.setTaskId(c1); lock.setScheduledDate(date(day(2)));
             lock.setStartTime(day(2) + 600 * MINUTE); lock.setEndTime(day(2) + 660 * MINUTE);
             lock.setManuallyEdited(true); lock.setStatus("PLANNED");
-            long lockId = slots.insertScheduleItem(lock); // 60 min locked for a 10-min task: planning must fail
+            slots.insertScheduleItem(lock);
+            ScheduleItem clash = new ScheduleItem(); clash.setTaskId(c2); clash.setScheduledDate(date(day(2)));
+            clash.setStartTime(day(2) + 630 * MINUTE); clash.setEndTime(day(2) + 690 * MINUTE);
+            clash.setManuallyEdited(true); clash.setStatus("PLANNED");
+            slots.insertScheduleItem(clash); // overlapping locks: planning must fail
             int rowsBefore = count("SELECT COUNT(*) FROM schedule_items WHERE status='PLANNED'");
             boolean failed = false;
             try { plan(); } catch (IllegalArgumentException expected) { failed = true; }
@@ -176,13 +199,16 @@ public final class ScheduleStateCheck {
             ScheduleState.Snapshot afterFailure = state();
             check(afterFailure.dirty() && afterFailure.failedRevision == afterFailure.revision
                     && afterFailure.lastError.contains("test"), "failure recorded, plan still stale");
-            check(tasks.getTaskById(c1) != null && count("SELECT COUNT(*) FROM schedule_items WHERE status='PLANNED'") == rowsBefore,
-                    "saved task and the last good plan are kept");
+            check(tasks.getTaskById(c1) != null && tasks.getTaskById(c2) != null
+                    && count("SELECT COUNT(*) FROM schedule_items WHERE status='PLANNED'") == rowsBefore,
+                    "saved tasks and the last good plan are kept");
             check(!afterFailure.shouldRetry(System.currentTimeMillis()), "the same failure is not retried right away");
             check(afterFailure.shouldRetry(System.currentTimeMillis() + ScheduleState.RETRY_COOLDOWN_MILLIS),
                     "but is retried after the cooldown");
             slots.deleteScheduleByTaskId(c1);
             tasks.deleteTask(c1);
+            slots.deleteScheduleByTaskId(c2);
+            tasks.deleteTask(c2);
             check(state().shouldRetry(System.currentTimeMillis()), "a new change allows an immediate retry");
             plan();
             check(!dirty() && state().lastError == null, "retry succeeds and clears the failure");

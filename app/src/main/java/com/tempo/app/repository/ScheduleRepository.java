@@ -112,6 +112,31 @@ public class ScheduleRepository {
         });
     }
 
+    /** Tasks whose slots placed by hand exceed their remaining work, read on the database thread. */
+    public void getLockConflicts(TaskRepository.Callback<List<com.tempo.app.scheduler.ScheduleService.LockConflict>> callback) {
+        executor.execute(() -> {
+            try {
+                List<com.tempo.app.scheduler.ScheduleService.LockConflict> conflicts =
+                        com.tempo.app.scheduler.ScheduleService.lockConflicts(System.currentTimeMillis());
+                mainHandler.post(() -> callback.onSuccess(conflicts));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
+    /** Shortens a task's excess locked time after the user confirmed it (see ScheduleDao#trimExcessLocks). */
+    public void trimExcessLocks(int taskId, TaskRepository.Callback<Integer> callback) {
+        executor.execute(() -> {
+            try {
+                int changed = scheduleDao.trimExcessLocks(taskId);
+                mainHandler.post(() -> callback.onSuccess(changed));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
     /** Whether the saved plan is stale (P1-08), read on the database thread. */
     public void getPlanState(TaskRepository.Callback<com.tempo.app.scheduler.ScheduleState.Snapshot> callback) {
         executor.execute(() -> {

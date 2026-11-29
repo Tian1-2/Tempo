@@ -19,7 +19,8 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
     // V7: indexes; V8: fixed_commitments table; V9: schedule_state (stale-plan revision + triggers)
     // and task_submissions (one task per add-task action)
     // V10: schedule_items.plan_minutes (size of a retired plan version, for the daily review)
-    private static final int DATABASE_VERSION = 10;
+    // V11: schedule_state.planned_day (local day of the last successful plan, for the daily refresh)
+    private static final int DATABASE_VERSION = 11;
 
     public AppDatabaseHelper(Context context) {
         super(context, DATABASE_NAME, null, DATABASE_VERSION);

@@ -63,6 +63,8 @@ public class SchedulePreviewActivity extends AppCompatActivity {
     private String planError;
     /** Shown while the saved plan predates a change (P1-08). */
     private String staleNote;
+    /** Tasks whose slots placed by hand exceed their remaining work; marked until resolved. */
+    private List<com.tempo.app.scheduler.ScheduleService.LockConflict> lockConflicts = new ArrayList<>();
     private com.tempo.app.model.UserProfile routine;
     private int focusBreakMinutes = 15;
     private LinearLayout content;
@@ -189,9 +191,53 @@ public class SchedulePreviewActivity extends AppCompatActivity {
                     RepositoryProvider.getScheduleRepository().clearPlanNotice();
                 }
                 if (!java.util.Objects.equals(note, staleNote)) { staleNote = note; render(); }
+                loadLockConflicts(requestedDay, request);
             }
             @Override public void onError(Exception error) { }
         });
+    }
+
+    private void loadLockConflicts(long requestedDay, long request) {
+        RepositoryProvider.getScheduleRepository().getLockConflicts(new TaskRepository.Callback<List<com.tempo.app.scheduler.ScheduleService.LockConflict>>() {
+            @Override public void onSuccess(List<com.tempo.app.scheduler.ScheduleService.LockConflict> conflicts) {
+                if (requestedDay != selectedDayMillis || request != loadSequence || isFinishing() || isDestroyed()) return;
+                boolean wasEmpty = lockConflicts.isEmpty();
+                lockConflicts = conflicts;
+                if (!(wasEmpty && conflicts.isEmpty())) render();
+            }
+            @Override public void onError(Exception error) { }
+        });
+    }
+
+    /**
+     * An over-locked task no longer blocks the week; the user decides here whether to shorten the
+     * slots they placed to the remaining work, or keep them for now (the banner then stays).
+     */
+    private void resolveLockConflict(com.tempo.app.scheduler.ScheduleService.LockConflict conflict) {
+        new AlertDialog.Builder(this).setTitle("Shorten your slots?")
+                .setMessage("You placed " + conflict.lockedMinutes + " min for " + conflict.title + ", but only "
+                        + conflict.remainingMinutes + " min of work is left. Shorten your slots to " + conflict.remainingMinutes
+                        + " min? Start times stay; time beyond that is released. Other tasks are planned either way.")
+                .setNegativeButton("Keep for now", null)
+                .setPositiveButton("Shorten to " + conflict.remainingMinutes + " min", (d, w) ->
+                        RepositoryProvider.getScheduleRepository().trimExcessLocks(conflict.taskId, new TaskRepository.Callback<Integer>() {
+                            @Override public void onSuccess(Integer changed) {
+                                if (isFinishing() || isDestroyed()) return;
+                                AutoScheduler.replan(SchedulePreviewActivity.this, new AutoScheduler.Listener() {
+                                    @Override public void onScheduled(ScheduleGenerator.Result result) {
+                                        if (isFinishing() || isDestroyed()) return;
+                                        planError = null; loadData();
+                                    }
+                                    @Override public void onFailed(String error) {
+                                        if (isFinishing() || isDestroyed()) return;
+                                        planError = isSilentPlanError(error) ? null : error; loadData();
+                                    }
+                                });
+                            }
+                            @Override public void onError(Exception error) {
+                                if (!isFinishing() && !isDestroyed()) { showEditError(error.getMessage()); loadData(); }
+                            }
+                        })).show();
     }
 
     private void render() {
@@ -307,6 +353,13 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             TextView stale = label(staleNote, 13, MUTED, false);
             stale.setPadding(dp(22), 0, dp(22), dp(8));
             content.addView(stale);
+        }
+        for (com.tempo.app.scheduler.ScheduleService.LockConflict conflict : lockConflicts) {
+            TextView marker = label("Locked time conflict · " + conflict.describe() + ". Tap to resolve.", 13, Ui.RED, false);
+            marker.setPadding(dp(22), 0, dp(22), dp(8));
+            marker.setContentDescription("Resolve locked time conflict for " + conflict.title);
+            marker.setOnClickListener(v -> resolveLockConflict(conflict));
+            content.addView(marker);
         }
         timelineScroll = new ScrollView(this);
         timelineScroll.setFillViewport(true);

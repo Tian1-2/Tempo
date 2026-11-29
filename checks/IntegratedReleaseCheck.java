@@ -210,12 +210,16 @@ public final class IntegratedReleaseCheck {
         check(learning.summary(now).previews.get(0).remaining == 60, "Insights reads confirmed amount");
         check(learning.history(now).count == 2 && learning.editContext(id).recorded == 95, "changing remaining adds no work record");
         learning.save("more-progress", id, 5, 0, false, null, "MANUAL", "", false, now);
-        try { plan(); throw new AssertionError("expected conflict after new feedback"); }
-        catch (IllegalArgumentException e) { check(e.getMessage().contains("55 min remaining"), "reports existing surplus after new feedback"); }
-        check(futureMinutes(id) == 60, "replan conflict preserves existing locked rows");
+        // Bug 01: the surplus no longer fails the week; it is reported for this task and kept as placed.
+        plan();
+        ScheduleService.LockConflict surplus = null;
+        for (ScheduleService.LockConflict c : ScheduleService.lockConflicts(System.currentTimeMillis())) if (c.taskId == id) surplus = c;
+        check(surplus != null && surplus.remainingMinutes == 55 && surplus.lockedMinutes == 60, "reports existing surplus after new feedback");
+        check(futureMinutes(id) == 60 && learning.editContext(id).remaining == 55, "replan keeps existing locked rows and remaining work");
         slots.updatePlannedTime(edit, date(today), start, end-5*MINUTE);
         plan();
         check(futureMinutes(id) == 55 && learning.editContext(id).remaining == 55, "shortening resolves without changing remaining");
+        check(ScheduleService.lockConflicts(System.currentTimeMillis()).isEmpty(), "no conflict left after shortening");
         tasks.deleteTask(id);
     }
 

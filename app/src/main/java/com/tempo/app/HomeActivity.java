@@ -75,8 +75,17 @@ public class HomeActivity extends AppCompatActivity {
     /** Time-dependent parts (Next up, "in 25 min", Now) are refreshed while Home is in front. */
     private static final long REFRESH_MILLIS = 60_000L;
     private final Runnable periodicRefresh = new Runnable() {
-        @Override public void run() { if (resumed) { load(true); main.postDelayed(this, REFRESH_MILLIS); } }
+        @Override public void run() {
+            if (!resumed) return;
+            load(true);
+            // Home left open past midnight: bring the rolling week up to date once for the new day.
+            String today = com.tempo.app.scheduler.ScheduleState.localDay(System.currentTimeMillis());
+            if (!today.equals(checkedDay)) { checkedDay = today; com.tempo.app.scheduler.AutoScheduler.ensureFresh(HomeActivity.this); }
+            main.postDelayed(this, REFRESH_MILLIS);
+        }
     };
+    /** Local day Home last asked AutoScheduler to check; see periodicRefresh. */
+    private String checkedDay;
     /** A plan saved in the background (AutoScheduler) is shown without leaving Home (P2-R04). */
     private final com.tempo.app.scheduler.AutoScheduler.PlanObserver planObserver = () -> { if (resumed) load(true); };
 
@@ -155,6 +164,8 @@ public class HomeActivity extends AppCompatActivity {
         main.postDelayed(periodicRefresh, REFRESH_MILLIS);
         // A change whose plan failed or was postponed is planned again (P1-08); its result reaches
         // the page through planObserver. Opening Home does not itself force a full re-plan.
+        // On a new local day it also refreshes the rolling week once, even if no data changed.
+        checkedDay = com.tempo.app.scheduler.ScheduleState.localDay(System.currentTimeMillis());
         com.tempo.app.scheduler.AutoScheduler.ensureFresh(this);
     }
 

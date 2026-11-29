@@ -279,6 +279,50 @@ public class ScheduleDao {
         }
     }
 
+    /**
+     * Resolves an over-locked task once the user confirms it (Schedule page): its future slots placed
+     * by hand are kept in order, earliest first, until they cover the remaining work; the slot where
+     * the remaining work runs out is shortened, and later ones are cancelled (kept as cancelled rows,
+     * not deleted). Remaining work, feedback and focus records are not touched. Start times never
+     * move. Marks the plan stale so the next plan uses the freed time. Returns the slots changed.
+     */
+    public int trimExcessLocks(int taskId) {
+        SQLiteDatabase db = dbHelper.getWritableDatabase();
+        long now = System.currentTimeMillis();
+        long boundary = Math.floorDiv(now + 59_999L, 60_000L) * 60_000L;
+        db.beginTransaction();
+        try {
+            com.tempo.app.model.Task task = new TaskDao(dbHelper).getTaskById(taskId);
+            if (task == null || task.isArchived() || "COMPLETED".equals(task.getStatus()))
+                throw new IllegalArgumentException("This task is no longer available for planning.");
+            int budget = new com.tempo.app.learning.LearningStore(dbHelper).editContext(taskId).remaining;
+            List<long[]> slots = new ArrayList<>();
+            try (Cursor c = db.rawQuery("SELECT schedule_id, start_time, end_time FROM schedule_items WHERE task_id = ? "
+                    + "AND status = 'PLANNED' AND is_manually_edited = 1 AND end_time > ? ORDER BY start_time, schedule_id",
+                    new String[]{String.valueOf(taskId), String.valueOf(now)})) {
+                while (c.moveToNext()) slots.add(new long[]{c.getLong(0), c.getLong(1), c.getLong(2)});
+            }
+            int changed = 0;
+            for (long[] slot : slots) {
+                int future = com.tempo.app.planning.ScheduleEditRules.futureMinutes(slot[1], slot[2], now);
+                if (future <= budget) { budget -= future; continue; }
+                long end = Math.max(slot[1], boundary) + budget * 60_000L;
+                budget = 0;
+                ContentValues values = new ContentValues();
+                if (end > slot[1]) values.put("end_time", end);
+                else values.put("status", "CANCELLED");
+                if (db.update("schedule_items", values, "schedule_id = ?", new String[]{String.valueOf(slot[0])}) != 1)
+                    throw new IllegalStateException("Could not adjust slot " + slot[0]);
+                changed++;
+            }
+            if (changed > 0) com.tempo.app.scheduler.ScheduleState.markStale(db);
+            db.setTransactionSuccessful();
+            return changed;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     private static void checkRoutineBounds(com.tempo.app.model.UserProfile routine, String date, long start, long end) {
         String wake = routine.getWakeTime(), sleep = routine.getSleepTime();
         if (wake == null || sleep == null || !date.matches("\\d{4}-\\d{2}-\\d{2}")

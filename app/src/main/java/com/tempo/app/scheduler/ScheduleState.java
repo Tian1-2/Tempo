@@ -29,9 +29,15 @@ public final class ScheduleState {
         public final String lastError;
         /** Something planning changed that the user should know about (P2-R07); null when none. */
         public final String notice;
-        Snapshot(long revision, long plannedRevision, long failedRevision, long attemptedAt, String lastError, String notice) {
+        /**
+         * Local day (yyyy-MM-dd) of the last successful plan; null before any. Kept apart from
+         * {@code attemptedAt}, which a failed attempt also writes.
+         */
+        public final String plannedDay;
+        Snapshot(long revision, long plannedRevision, long failedRevision, long attemptedAt, String lastError, String notice,
+                 String plannedDay) {
             this.revision = revision; this.plannedRevision = plannedRevision; this.failedRevision = failedRevision;
-            this.attemptedAt = attemptedAt; this.lastError = lastError; this.notice = notice;
+            this.attemptedAt = attemptedAt; this.lastError = lastError; this.notice = notice; this.plannedDay = plannedDay;
         }
         /** The saved plan predates a change; it is kept but may be out of date. */
         public boolean dirty() { return revision != plannedRevision; }
@@ -44,6 +50,20 @@ public final class ScheduleState {
             if (!dirty()) return false;
             return failedRevision != revision || now - attemptedAt >= RETRY_COOLDOWN_MILLIS || now < attemptedAt;
         }
+        /**
+         * The data is unchanged but the last successful plan was made on another local day, so the
+         * rolling week has moved on: yesterday's leftover work and the new seventh day need a light
+         * refresh. A failed refresh of this revision waits for the same cooldown as other failures.
+         */
+        public boolean needsDailyRefresh(long now) {
+            if (dirty() || localDay(now).equals(plannedDay)) return false;
+            return failedRevision != revision || now - attemptedAt >= RETRY_COOLDOWN_MILLIS || now < attemptedAt;
+        }
+    }
+
+    /** The local calendar day of {@code millis}, as stored in {@code planned_day}. */
+    public static String localDay(long millis) {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date(millis));
     }
 
     private static final String[] TRIGGERS = {
@@ -82,21 +102,26 @@ public final class ScheduleState {
         db.execSQL("CREATE TABLE IF NOT EXISTS schedule_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
                 + "revision INTEGER NOT NULL DEFAULT 1, planned_revision INTEGER NOT NULL DEFAULT 0, "
                 + "failed_revision INTEGER NOT NULL DEFAULT -1, attempted_at INTEGER NOT NULL DEFAULT 0, last_error TEXT)");
-        boolean hasNotice = false;
+        boolean hasNotice = false, hasPlannedDay = false;
         try (Cursor c = db.rawQuery("PRAGMA table_info(schedule_state)", null)) {
-            while (c.moveToNext()) hasNotice |= "notice".equalsIgnoreCase(c.getString(1));
+            while (c.moveToNext()) {
+                hasNotice |= "notice".equalsIgnoreCase(c.getString(1));
+                hasPlannedDay |= "planned_day".equalsIgnoreCase(c.getString(1));
+            }
         }
         if (!hasNotice) db.execSQL("ALTER TABLE schedule_state ADD COLUMN notice TEXT");
+        // Added for the daily rolling refresh; existing rows start NULL and refresh once.
+        if (!hasPlannedDay) db.execSQL("ALTER TABLE schedule_state ADD COLUMN planned_day TEXT");
         db.execSQL("INSERT OR IGNORE INTO schedule_state (id, revision, planned_revision) VALUES (1, 1, 0)");
         for (String trigger : TRIGGERS) db.execSQL(String.format(trigger, BUMP));
     }
 
     public static Snapshot read(SQLiteDatabase db) {
-        try (Cursor c = db.rawQuery("SELECT revision, planned_revision, failed_revision, attempted_at, last_error, notice "
+        try (Cursor c = db.rawQuery("SELECT revision, planned_revision, failed_revision, attempted_at, last_error, notice, planned_day "
                 + "FROM schedule_state WHERE id = 1", null)) {
-            if (!c.moveToFirst()) return new Snapshot(1, 0, -1, 0, null, null);
+            if (!c.moveToFirst()) return new Snapshot(1, 0, -1, 0, null, null, null);
             return new Snapshot(c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3), c.isNull(4) ? null : c.getString(4),
-                    c.isNull(5) ? null : c.getString(5));
+                    c.isNull(5) ? null : c.getString(5), c.isNull(6) ? null : c.getString(6));
         }
     }
 
@@ -125,6 +150,7 @@ public final class ScheduleState {
         values.put("failed_revision", -1);
         values.putNull("last_error");
         values.put("attempted_at", now);
+        values.put("planned_day", localDay(now));
         // Never move backwards: an older plan finishing late must not hide a newer successful one.
         db.update("schedule_state", values, "id = 1 AND planned_revision <= ?", new String[]{String.valueOf(revision)});
     }
