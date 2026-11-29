@@ -35,8 +35,9 @@ public class ProfileDeviceTest {
         try (ActivityScenario<ProfileSettingsActivity> page = ActivityScenario.launch(ProfileSettingsActivity.class)) {
             Thread.sleep(1500); // the saved profile has been read into the form
             String focus = before != null && before.getFocusDuration() == 45 ? "50" : "45";
-            page.onActivity(a -> input(a, "focus").setText(focus));
-            page.onActivity(a -> input(a, "wake").setText("06:4")); // half-typed, not valid yet
+            // Typed into a focused field, as the keyboard does (only focused edits count as changes).
+            page.onActivity(a -> { EditText e = input(a, "focus"); e.requestFocus(); e.setText(focus); });
+            page.onActivity(a -> { EditText e = input(a, "wake"); e.requestFocus(); e.setText("06:4"); }); // half-typed
             page.recreate();
             Thread.sleep(1500); // the profile read of the rebuilt page has finished
             AtomicReference<String> focusText = new AtomicReference<>(), wakeText = new AtomicReference<>();

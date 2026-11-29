@@ -80,26 +80,40 @@ public class HomeDeviceTest {
     }
 
     /** The review is marked as seen only after the page has really drawn it, for its own day. */
+    private static String pageText(ActivityScenario<HomeActivity> page) throws InterruptedException {
+        AtomicReference<String> text = new AtomicReference<>();
+        page.onActivity(a -> ((WebView) field(a, "web")).evaluateJavascript("document.body.innerText", text::set));
+        DeviceTestSupport.eventually(3_000, () -> text.get() != null);
+        return text.get() == null ? "" : text.get();
+    }
+
     @Test public void reviewIsMarkedOnlyWhenThePageShowsIt() throws Exception {
         home.edit().remove("greetedDate").commit();
-        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now.getTime());
+        boolean due = com.tempo.app.home.MorningReview.due(now.get(java.util.Calendar.HOUR_OF_DAY), today, "");
         try (ActivityScenario<HomeActivity> page = ActivityScenario.launch(HomeActivity.class)) {
             assertTrue("page loads", DeviceTestSupport.eventually(15_000, () -> ready(page)));
-            // Outside 07:00-09:00 nothing is due, so loading alone must not mark anything.
-            assertEquals("loading data does not mark the review", "", home.getString("greetedDate", ""));
-            // Hand the page a review to show (as on a morning launch) without rendering it yet.
-            String withReview = new JSONObject(json(page)).put("showReview", true).put("dayKey", today).toString();
+            if (due) {
+                // Morning: the page opens the review by itself; the day is marked once it is drawn.
+                assertTrue("marked after the review was drawn",
+                        DeviceTestSupport.eventually(5_000, () -> today.equals(home.getString("greetedDate", ""))));
+                assertTrue("and the review is really on screen", pageText(page).contains("Start my day"));
+            } else {
+                Thread.sleep(1_000);
+                assertEquals("nothing due, nothing drawn, nothing marked", "", home.getString("greetedDate", ""));
+            }
+            // Hand the page a review for the next day without drawing it: not marked yet.
+            java.util.Calendar next = (java.util.Calendar) now.clone(); next.add(java.util.Calendar.DATE, 1);
+            String tomorrow = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(next.getTime());
+            String withReview = new JSONObject(json(page)).put("showReview", true).put("dayKey", tomorrow).toString();
             page.onActivity(a -> setField(a, "json", withReview));
             Thread.sleep(500);
-            assertEquals("data that was not drawn is not marked", "", home.getString("greetedDate", ""));
+            assertTrue("data that was not drawn is not marked", !tomorrow.equals(home.getString("greetedDate", "")));
             page.onActivity(a -> ((WebView) field(a, "web")).evaluateJavascript("window.tempoRender(false)", null));
             assertTrue("drawing the review marks exactly its day",
-                    DeviceTestSupport.eventually(5_000, () -> today.equals(home.getString("greetedDate", ""))));
-            // A later soft refresh with the same day does not open it again (no repeated pop-up).
-            AtomicReference<String> shown = new AtomicReference<>();
-            page.onActivity(a -> ((WebView) field(a, "web")).evaluateJavascript(
-                    "window.tempoRender(true); document.body.innerText.indexOf('Start my day') >= 0", shown::set));
-            assertTrue(DeviceTestSupport.eventually(3_000, () -> shown.get() != null));
+                    DeviceTestSupport.eventually(5_000, () -> tomorrow.equals(home.getString("greetedDate", ""))));
+            assertTrue("the review is on screen", pageText(page).contains("Start my day"));
         }
     }
 
