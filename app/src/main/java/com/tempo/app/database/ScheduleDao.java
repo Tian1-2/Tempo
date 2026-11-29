@@ -57,7 +57,7 @@ public class ScheduleDao {
                 values.put("end_time", item.getEndTime());
                 values.put("is_manually_edited", item.isManuallyEdited() ? 1 : 0);
                 values.put("status", item.getStatus());
-                db.insert("schedule_items", null, values);
+                db.insertOrThrow("schedule_items", null, values); // one failed row fails the batch (P2-R15)
             }
             db.setTransactionSuccessful();
         } finally {

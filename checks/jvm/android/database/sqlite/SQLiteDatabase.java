@@ -32,7 +32,8 @@ public final class SQLiteDatabase implements AutoCloseable {
     public Cursor query(String table,String[] cols,String where,String[] values,String group,String having,String order,String limit){
         return rawQuery("SELECT "+(cols==null?"*":String.join(",",cols))+" FROM "+table+(where==null?"":" WHERE "+where)+(group==null?"":" GROUP BY "+group)+(having==null?"":" HAVING "+having)+(order==null?"":" ORDER BY "+order)+(limit==null?"":" LIMIT "+limit),values);
     }
-    public long insert(String table,String nullColumn,ContentValues values){return insertOrThrow(table,nullColumn,values);}
+    /** Like Android: a failed insert is logged and returns -1 instead of throwing. */
+    public long insert(String table,String nullColumn,ContentValues values){try{return insertOrThrow(table,nullColumn,values);}catch(RuntimeException e){return -1;}}
     public long insertOrThrow(String table,String nullColumn,ContentValues values){return insertWithOnConflict(table,nullColumn,values,0);}
     public long insertWithOnConflict(String table,String nullColumn,ContentValues values,int conflict){
         String sql="INSERT "+(conflict==CONFLICT_IGNORE?"OR IGNORE ":"")+"INTO "+table+" ("+String.join(",",values.keySet())+") VALUES ("+String.join(",",Collections.nCopies(values.size(),"?"))+")";

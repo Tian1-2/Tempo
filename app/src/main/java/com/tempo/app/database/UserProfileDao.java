@@ -61,9 +61,14 @@ public class UserProfileDao {
         db.beginTransaction();
         try {
             UserProfile existing = getProfile();
-            long result = existing == null ? db.insert("user_profile", null, values)
-                    : db.update("user_profile", values,
-                    "profile_id = ?", new String[]{String.valueOf(existing.getProfileId())});
+            // A failed write must fail the whole save, never commit the commitments alone (P2-R15).
+            long result;
+            if (existing == null) {
+                result = db.insertOrThrow("user_profile", null, values);
+            } else {
+                result = db.update("user_profile", values, "profile_id = ?", new String[]{String.valueOf(existing.getProfileId())});
+                if (result != 1) throw new IllegalStateException("Could not save the profile.");
+            }
             FixedCommitmentDao.replace(db, p.getFixedBlocks());
             db.setTransactionSuccessful();
             return result;

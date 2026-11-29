@@ -72,6 +72,38 @@ public final class TaskSubmissionCheck {
             tasks.deleteTask((int) other);
             check(count("SELECT COUNT(*) FROM task_submissions WHERE task_id=" + other) == 0, "deleting a task removes its receipt");
 
+            // P2-R15: injected write failures roll the whole operation back.
+            int slotsBefore = count("SELECT COUNT(*) FROM schedule_items");
+            List<ScheduleItem> batch = new ArrayList<>();
+            for (int taskRef : new int[]{(int) first, 999_999, (int) first}) { // the middle row breaks the foreign key
+                ScheduleItem item = new ScheduleItem(); item.setTaskId(taskRef); item.setScheduledDate("2030-01-01");
+                item.setStartTime(1_900_000_000_000L); item.setEndTime(1_900_000_060_000L); item.setStatus("PLANNED");
+                batch.add(item);
+            }
+            boolean batchFailed = false;
+            try { new ScheduleDao(helper).insertScheduleItems(batch); } catch (RuntimeException e) { batchFailed = true; }
+            check(batchFailed && count("SELECT COUNT(*) FROM schedule_items") == slotsBefore,
+                    "R15: one bad row fails the whole slot batch, nothing half-written");
+            UserProfileDao profiles = new UserProfileDao(helper);
+            UserProfile p = new UserProfile(); p.setWakeTime("07:00"); p.setSleepTime("23:00"); p.setFocusDuration(25);
+            p.setBreakDuration(5); p.setDailyCapacity(240); p.setFixedBlocks(com.tempo.app.scheduler.FixedBlocks.add("", 1, 600, 660));
+            db.execSQL("CREATE TRIGGER inject_profile_insert BEFORE INSERT ON user_profile BEGIN SELECT RAISE(ABORT, 'injected'); END");
+            boolean insertFailed = false;
+            try { profiles.saveProfile(p); } catch (RuntimeException e) { insertFailed = true; }
+            db.execSQL("DROP TRIGGER inject_profile_insert");
+            check(insertFailed && count("SELECT COUNT(*) FROM user_profile") == 0 && count("SELECT COUNT(*) FROM fixed_commitments") == 0,
+                    "R15: a failed profile insert is reported and the commitments are not saved alone");
+            profiles.saveProfile(p);
+            check(count("SELECT COUNT(*) FROM fixed_commitments") == 1, "a normal save stores both");
+            UserProfile changed = profiles.getProfile(); changed.setFixedBlocks(com.tempo.app.scheduler.FixedBlocks.add("", 2, 600, 700));
+            db.execSQL("CREATE TRIGGER inject_profile_update BEFORE UPDATE ON user_profile BEGIN SELECT RAISE(IGNORE); END");
+            boolean updateFailed = false;
+            try { profiles.saveProfile(changed); } catch (IllegalStateException e) { updateFailed = true; }
+            db.execSQL("DROP TRIGGER inject_profile_update");
+            check(updateFailed && count("SELECT COUNT(*) FROM fixed_commitments WHERE day_of_week=1") == 1
+                    && count("SELECT COUNT(*) FROM fixed_commitments WHERE day_of_week=2") == 0,
+                    "R15: a profile update that writes nothing is not reported as saved; commitments stay as they were");
+
             // Upgrade from older databases keeps every task and adds the receipts table.
             for (int version : new int[]{2, 3}) {
                 try (SQLiteDatabase old = new SQLiteDatabase()) {

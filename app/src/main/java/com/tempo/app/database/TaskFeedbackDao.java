@@ -63,6 +63,27 @@ public class TaskFeedbackDao {
                 list.add(cursorToFeedback(cursor));
             }
         }
+        attachTrustedSegments(db, list);
         return list;
+    }
+
+    /** Verified timer segments, so daily totals can split a session across midnight (P2-R13). */
+    private static void attachTrustedSegments(SQLiteDatabase db, List<TaskFeedback> list) {
+        java.util.Map<Integer, java.util.List<Long>> byId = new java.util.HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT g.feedback_id, g.started_at, g.ended_at FROM session_segments g "
+                + "JOIN session_details d ON d.feedback_id = g.feedback_id WHERE d.timing_valid = 1 "
+                + "ORDER BY g.feedback_id, g.segment_index", null)) {
+            while (c.moveToNext()) {
+                java.util.List<Long> values = byId.computeIfAbsent(c.getInt(0), k -> new java.util.ArrayList<>());
+                values.add(c.getLong(1)); values.add(c.getLong(2));
+            }
+        }
+        for (TaskFeedback f : list) {
+            java.util.List<Long> values = byId.get(f.getFeedbackId());
+            if (values == null) continue;
+            long[] segments = new long[values.size()];
+            for (int i = 0; i < segments.length; i++) segments[i] = values.get(i);
+            f.setTrustedSegments(segments);
+        }
     }
 }

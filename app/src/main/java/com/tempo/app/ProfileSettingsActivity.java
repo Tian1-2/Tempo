@@ -333,6 +333,9 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
         root.addView(com.tempo.app.ui.BottomNav.create(this, com.tempo.app.ui.BottomNav.Tab.PROFILE, null));
         refreshSummary();
 
+        // Rebuilt page (rotation, dark mode switch, process death): unsaved input comes back, and the
+        // profile read below keeps it because the page is dirty (P2-R14).
+        if (state != null && state.getBoolean("draftDirty", false)) restoreDraft(state);
         RepositoryProvider.getUserProfileRepository().getProfile(new TaskRepository.Callback<UserProfile>() {
             @Override public void onSuccess(UserProfile value) {
                 if (isFinishing() || isDestroyed()) return;
@@ -365,6 +368,34 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 Toast.makeText(ProfileSettingsActivity.this, "Could not read your profile", Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private Field[] draftFields() { return new Field[]{wake, sleep, breakfast, lunch, dinner, start, focus, rest, capacity}; }
+    private static final String[] DRAFT_KEYS = {"wake", "sleep", "breakfast", "lunch", "dinner", "start", "focus", "rest", "capacity"};
+
+    /** Unsaved edits survive a rebuilt page (P2-R14): the typed text of every field and the commitments. */
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (!dirty || wake == null) return;
+        out.putBoolean("draftDirty", true);
+        Field[] fields = draftFields();
+        for (int i = 0; i < fields.length; i++) out.putString("draft_" + DRAFT_KEYS[i], fields[i].input.getText().toString());
+        out.putString("draftFixed", fixedBlocks);
+    }
+
+    private void restoreDraft(Bundle state) {
+        Field[] fields = draftFields();
+        for (int i = 0; i < fields.length; i++) {
+            String text = state.getString("draft_" + DRAFT_KEYS[i]);
+            if (text == null) continue;
+            Integer value = fields[i].parse(text);
+            if (value != null) fields[i].set(value, false);
+            fields[i].input.setText(text); // also an unfinished (not yet valid) value the user was typing
+        }
+        fixedBlocks = state.getString("draftFixed", fixedBlocks);
+        drawCommitments();
+        refreshSummary();
+        markDirty();
     }
 
     private void load(Field field, String hhmm) {

@@ -37,8 +37,40 @@ public final class SessionTimingCheck {
         check(s.millis[0]==7*60*M,"DST repeated hour counted by elapsed time");
         check(TaskTypes.options("Study",null).contains("Assignment"),"explicit study type options");
         check(TaskTypes.options("Work","Custom").contains("Custom"),"legacy custom type retained");
+        midnight();
         System.out.println("PASS: "+count+" remaining, timing, time-of-day and type assertions.");
     }
     private static long at(TimeZone zone,int year,int month,int day,int hour,int minute){Calendar c=Calendar.getInstance(zone);c.clear();c.set(year,month-1,day,hour,minute);return c.getTimeInMillis();}
+    /** P2-R13: a verified session across midnight counts on both days; minutes are conserved. */
+    private static void midnight() {
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        long day1 = 1_800_000_000_000L - 1_800_000_000_000L % 86_400_000L, day2 = day1 + 86_400_000L, day3 = day2 + 86_400_000L;
+        long m = 60_000L;
+        long[] across = {day2 - 30 * m, day2 + 30 * m};              // 23:30-00:30
+        check(SessionTiming.minutesBetween(60, day2 + 31 * m, across, day1, day2) == 30
+                && SessionTiming.minutesBetween(60, day2 + 31 * m, across, day2, day3) == 30, "R13: 23:30-00:30 is 30 + 30");
+        long[] odd = {day2 - 10 * m - 20_000, day2 + 3 * m, day2 + 40 * m, day2 + 52 * m - 40_000}; // two segments
+        for (int minutes : new int[]{25, 26, 7}) {
+            int a = SessionTiming.minutesBetween(minutes, day2 + 60 * m, odd, day1, day2), b = SessionTiming.minutesBetween(minutes, day2 + 60 * m, odd, day2, day3);
+            check(a + b == minutes && a > 0 && b > 0, "R13: " + minutes + " min split " + a + " + " + b + " adds up exactly");
+        }
+        check(SessionTiming.minutesBetween(45, day2 + 10 * m, null, day1, day2) == 0
+                && SessionTiming.minutesBetween(45, day2 + 10 * m, null, day2, day3) == 45, "R13: a manual record stays on the day it was saved");
+        // DailyReview: yesterday's review sees the part before midnight, although saved after it.
+        com.tempo.app.model.Task task = new com.tempo.app.model.Task("Night", "Study", 60, 3, 3, 0); task.setTaskId(1);
+        com.tempo.app.model.TaskFeedback f = new com.tempo.app.model.TaskFeedback();
+        f.setFeedbackId(1); f.setTaskId(1); f.setActualDuration(60); f.setCompletionStatus("PARTIAL"); f.setCompletedAt(day2 + 31 * m);
+        f.setTrustedSegments(across);
+        List<com.tempo.app.model.TaskFeedback> rows = Collections.singletonList(f);
+        List<com.tempo.app.model.Task> tasks = Collections.singletonList(task);
+        int before = com.tempo.app.home.DailyReview.compute(day1, day2, null, tasks, rows).focusMinutes;
+        int after = com.tempo.app.home.DailyReview.compute(day2, day3, null, tasks, rows).focusMinutes;
+        check(before == 30 && after == 30, "R13: review of each day shows its own 30 min (" + before + "/" + after + ")");
+        com.tempo.app.insights.InsightsStats week = com.tempo.app.insights.InsightsStats.calculate(tasks, rows, day2 + 12 * 60 * m, TimeZone.getTimeZone("UTC"));
+        long sum = 0, nonZero = 0; for (long v : week.dailyMinutes) { sum += v; if (v > 0) nonZero++; }
+        check(sum == week.recordedMinutes && sum <= 60 && (sum == 60 ? nonZero == 2 : sum == 30),
+                "R13: Insights day bars and the week total agree (" + Arrays.toString(week.dailyMinutes) + ")");
+    }
+
     private static void check(boolean ok,String message){count++;if(!ok)throw new AssertionError(message);}
 }

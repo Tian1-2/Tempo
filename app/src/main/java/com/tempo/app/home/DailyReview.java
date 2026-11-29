@@ -118,6 +118,12 @@ public final class DailyReview {
         Set<Integer> finishedOnDay = new HashSet<>();
         Set<Integer> missingDuration = new HashSet<>();
         int focus = 0;
+        // Time focused on this day (P2-R13): a verified session that crossed midnight counts on each
+        // day for the part that happened then, even if it was saved the next day.
+        if (feedback != null) for (TaskFeedback f : feedback) {
+            if (f != null) focus += com.tempo.app.learning.SessionTiming.minutesBetween(Math.max(0, f.getActualDuration()),
+                    f.getCompletedAt(), f.getTrustedSegments(), dayStart, dayEnd);
+        }
         Map<Integer, Integer> actualUntilEnd = new HashMap<>(); // accumulated actual minutes up to dayEnd
         if (feedback != null) for (TaskFeedback f : feedback) {
             if (f == null || f.getCompletedAt() >= dayEnd) continue;
@@ -126,10 +132,7 @@ public final class DailyReview {
             if (minutes == 0) missingDuration.add(f.getTaskId());
             Integer sum = actualUntilEnd.get(f.getTaskId());
             actualUntilEnd.put(f.getTaskId(), (sum == null ? 0 : sum) + minutes);
-            if (f.getCompletedAt() >= dayStart) {
-                focus += minutes;
-                if ("COMPLETED".equals(f.getCompletionStatus())) finishedOnDay.add(f.getTaskId());
-            }
+            if (f.getCompletedAt() >= dayStart && "COMPLETED".equals(f.getCompletionStatus())) finishedOnDay.add(f.getTaskId());
         }
 
         pending.removeAll(finishedOnDay);

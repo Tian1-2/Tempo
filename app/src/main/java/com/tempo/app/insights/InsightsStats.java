@@ -95,21 +95,26 @@ public final class InsightsStats {
             if (row == null || !byId.containsKey(row.getTaskId())) continue;
             if (row.getFeedbackId() > 0 && !seenFeedback.add(row.getFeedbackId())) continue;
             long time = row.getCompletedAt();
-            if (time <= 0 || time < bounds[0] || time > now) continue;
-            int rating = row.getActualDifficulty();
-            if (rating >= 1 && rating <= 5) { difficultySum += rating; ratings++; }
-            if (row.getActualDuration() <= 0) continue;
+            if (time <= 0 || time > now) continue;
+            // Minutes per day of this week (P2-R13): verified sessions are split at midnight, others
+            // stay on the day they were saved.
+            long inWeek = 0;
             for (int i = 0; i < 7; i++) {
-                if (time >= bounds[i] && time < bounds[i + 1]) {
-                    minutes[i] += row.getActualDuration();
-                    break;
-                }
+                int part = com.tempo.app.learning.SessionTiming.minutesBetween(Math.max(0, row.getActualDuration()), time,
+                        row.getTrustedSegments(), bounds[i], bounds[i + 1]);
+                minutes[i] += part;
+                inWeek += part;
             }
-            total += row.getActualDuration();
+            boolean savedInWeek = time >= bounds[0];
+            if (!savedInWeek && inWeek == 0) continue;
+            int rating = row.getActualDifficulty();
+            if (savedInWeek && rating >= 1 && rating <= 5) { difficultySum += rating; ratings++; }
+            if (inWeek <= 0) continue;
+            total += inWeek;
             sessions++;
             recordedTasks.add(row.getTaskId());
             String category = categoryName(byId.get(row.getTaskId()).getCategory());
-            totals.put(category, totals.getOrDefault(category, 0L) + row.getActualDuration());
+            totals.put(category, totals.getOrDefault(category, 0L) + inWeek);
         }
         List<Category> categories = new ArrayList<>();
         for (Map.Entry<String, Long> entry : totals.entrySet()) {

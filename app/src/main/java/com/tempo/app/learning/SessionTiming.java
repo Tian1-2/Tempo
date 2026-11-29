@@ -30,6 +30,31 @@ public final class SessionTiming {
         } catch (NumberFormatException error) { return Collections.emptyList(); }
         return result;
     }
+    /**
+     * Minutes of one record that fall in [from, to) (P2-R13). A verified timer session is split by
+     * its wall-clock segments; rounding is cumulative over the session, so the parts on consecutive
+     * days always add up to exactly the recorded minutes. Records without verified timing (manual,
+     * adjusted, legacy) have no known time of day and stay whole on the day they were saved.
+     */
+    public static int minutesBetween(int minutes, long completedAt, long[] segments, long from, long to) {
+        if (minutes <= 0 || from >= to) return 0;
+        if (segments == null || segments.length < 2) return completedAt >= from && completedAt < to ? minutes : 0;
+        long total = 0;
+        for (int i = 0; i + 1 < segments.length; i += 2) total += Math.max(0, segments[i + 1] - segments[i]);
+        if (total <= 0) return completedAt >= from && completedAt < to ? minutes : 0;
+        return cumulative(minutes, segments, total, to) - cumulative(minutes, segments, total, from);
+    }
+
+    /** Recorded minutes attributed to the time before {@code t}. */
+    private static int cumulative(int minutes, long[] segments, long total, long t) {
+        long before = 0;
+        for (int i = 0; i + 1 < segments.length; i += 2) {
+            long start = segments[i], end = segments[i + 1];
+            if (end > start) before += Math.max(0, Math.min(end, t) - start);
+        }
+        return (int) Math.round(minutes * (double) before / total);
+    }
+
     public static long totalMillis(List<Segment> segments) {
         long result = 0;
         for (Segment s : segments) result = Math.addExact(result, s.end - s.start);

@@ -12,6 +12,14 @@ public class TaskFeedback {
     private long completedAt;        // saved at (ms)
 
     private String notes;            // optional notes
+    /**
+     * Wall-clock segments [start0, end0, start1, end1, ...] of a timer session whose timing was
+     * verified (session_details.timing_valid); null otherwise. Used to put focus time on the days it
+     * happened (P2-R13).
+     */
+    private long[] trustedSegments;
+    public long[] getTrustedSegments() { return trustedSegments; }
+    public void setTrustedSegments(long[] trustedSegments) { this.trustedSegments = trustedSegments; }
 
     public TaskFeedback() {
     }
