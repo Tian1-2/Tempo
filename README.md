@@ -15,7 +15,7 @@ on-device SQLite database.
 | **Home** | Greeting, today's progress, the next task and today's timeline. Between 07:00 and 09:00 the first visit of the day opens on yesterday's review (score from completion, recorded time and estimate accuracy). |
 | **Profile** | Wake-up and bed time, meals, best focus time, focus/break length and daily task hours (0.5–12 h), plus weekly classes, categories, reminders, CSV export and links to History, Tasks and the Guide. A Save bar appears above the bottom bar only when something changed; leaving with unsaved changes asks first. |
 | **Fixed schedule** | Weekly classes and meetings (e.g. Tuesday 14:00–16:00), named and edited in Profile. Tasks are never planned on top of them; the schedule shows them as Fixed blocks and can jump to them. |
-| **Automatic planning** | Re-plans the next 7 days whenever a task, the profile or the fixed schedule changes, or a focus session ends. Keeps breaks between tasks, prefers one continuous block per task, respects deadlines and the daily limit, and never creates pieces shorter than 10 minutes (a 34-minute task with 25-minute focus becomes 17 + 17, not 25 + 9). If manually locked time exceeds what a task still needs, the old plan is kept and the task is named. |
+| **Automatic planning** | Re-plans the next 7 days whenever a task, the profile or the fixed schedule changes, or a focus session ends. Keeps breaks between tasks, prefers one continuous block per task, respects deadlines and the daily limit, and never creates pieces shorter than 10 minutes (a 34-minute task with 25-minute focus becomes 17 + 17, not 25 + 9). If time you placed by hand exceeds what a task still needs, that task's slots stay where you put them and the rest of the week still plans; the Schedule page marks the task and offers to shorten the slots. On a new day the week rolls forward on its own, even if nothing changed. |
 | **Stable plan** | Opening the schedule does not move suggestions you have already seen. A slot is moved only when it is more than 15 minutes past its start and still not done. |
 | **Schedule** | Week strip and a 24-hour timeline. Tap a block to start a focus timer, move a slot with time wheels, or archive a task (its past plan and history are kept; it can be restored). Past days show the plan as it was. |
 | **Categories** | Study, Work and Life to start with; add your own (e.g. Club), pick a colour, rename it (tasks and history follow). The colour marks the task on Home, the schedule and History. |
@@ -105,7 +105,7 @@ app/src/main/java/com/tempo/app/
                 FixedBlocks (weekly commitments stored in the profile)
   learning/     duration learning, remaining work, feedback storage
   insights/     statistics and charts
-  database/     SQLiteOpenHelper (version 8) and DAOs (tasks, feedback, profile, schedule, categories)
+  database/     SQLiteOpenHelper (version 11) and DAOs (tasks, feedback, profile, schedule, categories)
   repository/   async repositories used by the screens
   model/        Task, ScheduleItem, UserProfile, TaskFeedback, Category
   reminders/    alarm scheduling, notification and reboot receivers
