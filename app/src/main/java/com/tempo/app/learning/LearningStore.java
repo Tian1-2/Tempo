@@ -122,6 +122,8 @@ public final class LearningStore {
          * it, TRUE for a new session with no time yet, FALSE for this task's existing session.
          */
         Boolean claim();
+        /** Undoes this call's claim when the transaction it belongs to does not commit. */
+        default void undo() { }
     }
 
     /** Started timer: the frozen prediction and whether this call started a new session. */
@@ -143,6 +145,7 @@ public final class LearningStore {
      */
     public Begun begin(int taskId, long now, OwnershipClaim ownership) {
         SQLiteDatabase db = helper.getWritableDatabase();
+        boolean claimed = false, committed = false;
         db.beginTransaction();
         try {
             refreshPredictionsInTransaction(db, now);
@@ -150,12 +153,29 @@ public final class LearningStore {
             long actual = actualMinutes(db, taskId);
             Boolean fresh = ownership.claim();
             if (fresh == null) throw new IllegalStateException("Finish the timer that is running for another task first.");
+            claimed = true;
+            if (afterClaim != null) afterClaim.run();
             capture(db, task, fresh ? actual : Math.max(1, actual), now);
             Prepared result = new Prepared(frozenPrediction(db, task), actual);
             db.setTransactionSuccessful();
+            committed = true;
             return new Begun(result, fresh);
-        } finally { db.endTransaction(); }
+        } finally {
+            try {
+                db.endTransaction();
+            } catch (RuntimeException commitFailed) {
+                committed = false;
+                throw commitFailed;
+            } finally {
+                // SharedPreferences are not part of the SQLite transaction: a timer claimed for work
+                // that did not commit is undone, so no timer runs without its snapshot (P1-R02).
+                if (claimed && !committed) ownership.undo();
+            }
+        }
     }
+
+    /** Test seam (P1-R02): runs inside begin() right after the timer was claimed. Null in the app. */
+    public Runnable afterClaim;
 
     private Task openTask(int taskId) {
         Task task = new TaskDao(helper).getTaskById(taskId);

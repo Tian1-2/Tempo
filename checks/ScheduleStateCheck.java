@@ -47,6 +47,78 @@ public final class ScheduleStateCheck {
         try (Cursor c = db.rawQuery(sql, null)) { c.moveToFirst(); return c.getInt(0); }
     }
 
+    /** P1-R01: whatever changes while a plan runs stays stale; failures name the revision tried. */
+    private static void revisionRaces(UserProfileDao profiles) {
+        for (Task t : tasks.getTasksWithHistory()) { slots.deleteScheduleByTaskId(t.getTaskId()); tasks.deleteTask(t.getTaskId()); }
+        plan();
+        check(!dirty(), "R01: start clean with nothing to plan");
+
+        // Reproduces the old order: pending tasks read first, the revision read afterwards.
+        boolean noneBefore = tasks.getPendingTasks().isEmpty();
+        int late = (int) tasks.insertTask(new Task("Saved meanwhile", "Work", 30, 3, 3, 0));
+        db.beginTransaction();
+        try { ScheduleState.markPlanned(db, state().revision, System.currentTimeMillis()); db.setTransactionSuccessful(); }
+        finally { db.endTransaction(); }
+        check(noneBefore && !dirty(), "R01 reproduced: the old order marks a task nobody planned as planned");
+        tasks.deleteTask(late); plan();
+
+        // Empty-task check with a task saved in between: the new task keeps the plan stale.
+        ScheduleService service = new ScheduleService();
+        int[] inserted = {-1};
+        // Saved after the (empty) task list was read and before the decision is recorded.
+        service.afterPendingRead = () -> inserted[0] = (int) tasks.insertTask(new Task("Race insert", "Work", 30, 3, 3, 0));
+        ScheduleService.Outcome outcome = service.planAll(false, new DefaultScheduleConstraints());
+        check(outcome.nothingToPlan && dirty(), "R01: a task saved during the empty check is not marked planned");
+        check(state().plannedRevision == outcome.revision && state().revision > outcome.revision, "only the revision that was looked at is planned");
+        ScheduleService.Outcome next = new ScheduleService().planAll(false, new DefaultScheduleConstraints());
+        check(!next.nothingToPlan && next.result != null && !dirty(), "the next plan covers the new task");
+        boolean planned = false;
+        for (int i = 0; i < ScheduleService.HORIZON_DAYS; i++) for (ScheduleItem item : slots.getScheduleByDate(date(day(i))))
+            planned |= item.getTaskId() == inserted[0] && "PLANNED".equals(item.getStatus());
+        check(planned, "and really schedules it");
+
+        // A task edited while planning runs (full and light paths).
+        for (boolean light : new boolean[]{false, true}) {
+            ScheduleService editing = new ScheduleService();
+            editing.afterRevisionRead = () -> { Task t = tasks.getTaskById(inserted[0]); t.setEstimatedDuration(t.getEstimatedDuration() + 5); tasks.updateTask(t); };
+            editing.planAll(light, new DefaultScheduleConstraints());
+            check(dirty(), "R01: an edit during a " + (light ? "light" : "full") + " plan stays stale");
+            plan();
+        }
+        // The profile changed while planning runs.
+        ScheduleService profiling = new ScheduleService();
+        profiling.afterRevisionRead = () -> { UserProfile p = profiles.getProfile(); p.setDailyCapacity(p.getDailyCapacity() - 15); profiles.saveProfile(p); };
+        profiling.planAll(false, new DefaultScheduleConstraints());
+        check(dirty(), "R01: a profile change during planning stays stale");
+        plan();
+        check(!dirty(), "a later successful plan clears it");
+
+        // An old revision fails while a newer one already exists: the newer one is retried at once.
+        int small = (int) tasks.insertTask(new Task("Tiny lock", "Life", 10, 3, 3, 0));
+        ScheduleItem lock = new ScheduleItem(); lock.setTaskId(small); lock.setScheduledDate(date(day(3)));
+        lock.setStartTime(day(3) + 600 * MINUTE); lock.setEndTime(day(3) + 660 * MINUTE); lock.setManuallyEdited(true); lock.setStatus("PLANNED");
+        slots.insertScheduleItem(lock);
+        ScheduleService failing = new ScheduleService();
+        int[] calls = {0};
+        // The second call runs inside the planning transaction that is about to fail.
+        failing.afterRevisionRead = () -> { if (++calls[0] == 2) tasks.insertTask(new Task("Inside failed plan", "Work", 15, 3, 3, 0)); };
+        boolean failed = false;
+        try { failing.planAll(false, new DefaultScheduleConstraints()); } catch (IllegalArgumentException expected) { failed = true; }
+        check(failed, "the plan fails");
+        check(count("SELECT COUNT(*) FROM tasks WHERE title='Inside failed plan'") == 0, "the failed plan's transaction was rolled back, including the change made inside it");
+        ScheduleState.markFailed(db, failing.attemptedRevision, "Auto-scheduling failed: old", System.currentTimeMillis());
+        check(state().failedRevision == failing.attemptedRevision && failing.attemptedRevision == state().revision,
+                "the failure names the revision that was tried");
+        check(!state().shouldRetry(System.currentTimeMillis()), "the same data is not retried in a loop");
+        tasks.insertTask(new Task("Newer data", "Work", 15, 3, 3, 0)); // committed after the failure
+        ScheduleState.Snapshot afterOld = state();
+        check(afterOld.failedRevision < afterOld.revision && afterOld.shouldRetry(System.currentTimeMillis()),
+                "a newer revision is not held back by the older failure");
+        slots.deleteScheduleByTaskId(small); tasks.deleteTask(small);
+        plan();
+        check(!dirty(), "retry after the rollback succeeds");
+    }
+
     public static void main(String[] args) throws Exception {
         int hour = Calendar.getInstance(TimeZone.getTimeZone("UTC")).get(Calendar.HOUR_OF_DAY);
         TimeZone.setDefault(new SimpleTimeZone((6 - hour) * 3600000, "TestMorning"));
@@ -100,7 +172,7 @@ public final class ScheduleStateCheck {
             boolean failed = false;
             try { plan(); } catch (IllegalArgumentException expected) { failed = true; }
             check(failed, "the plan fails");
-            ScheduleState.markFailed(db, "Auto-scheduling failed: test", System.currentTimeMillis());
+            ScheduleState.markFailed(db, state().revision, "Auto-scheduling failed: test", System.currentTimeMillis());
             ScheduleState.Snapshot afterFailure = state();
             check(afterFailure.dirty() && afterFailure.failedRevision == afterFailure.revision
                     && afterFailure.lastError.contains("test"), "failure recorded, plan still stale");
@@ -128,6 +200,8 @@ public final class ScheduleStateCheck {
             for (int i = 0; i < 20; i++) tasks.insertTask(new Task("Quick " + i, "Work", 10, 3, 3, 0));
             check(dirty(), "twenty quick changes"); plan();
             check(!dirty(), "one plan covers them");
+
+            revisionRaces(profiles);
 
             // Upgrade from V8: the table and triggers appear and the first launch plans once.
             try (SQLiteDatabase old = new SQLiteDatabase()) {

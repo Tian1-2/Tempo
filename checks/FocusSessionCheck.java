@@ -105,7 +105,7 @@ public final class FocusSessionCheck {
         check(!FocusSessionState.clear(prefs, 3, old) && FocusSessionState.owner(prefs) == 3, "an old page cannot clear the new session");
         check(!FocusSessionState.pause(prefs, 3, old, clock) && FocusSessionState.isRunning(prefs), "nor pause it");
         check(!FocusSessionState.clear(prefs, 4, fresh), "a different task id with the token is refused");
-        check(!FocusSessionState.clearOrphan(prefs, 9) && FocusSessionState.owner(prefs) == 3, "an orphan clean-up for another task is refused");
+        check(!FocusSessionState.clear(prefs, 9, fresh) && FocusSessionState.owner(prefs) == 3, "an orphan clean-up for another task is refused");
     }
 
     private static void pauseResume() {
@@ -186,6 +186,44 @@ public final class FocusSessionCheck {
         check(known >= 0 && known <= 5 * MINUTE, "a forward jump never adds time that was not measured (" + known / MINUTE + ")");
     }
 
+    /** P1-R02: failed persistence, withdrawn requests and undone claims never leave a wrong timer. */
+    private static void persistenceAndLifecycle() {
+        MemoryPreferences prefs = new MemoryPreferences();
+        TestClock clock = new TestClock();
+        prefs.failCommits = true;
+        check(FocusSessionState.begin(prefs, 1, clock) == Claim.NOT_SAVED && !FocusSessionState.hasSession(prefs),
+                "a start that cannot be saved is reported as NOT_SAVED and leaves no session");
+        prefs.failCommits = false;
+        check(FocusSessionState.begin(prefs, 1, clock, () -> false) == Claim.CANCELLED && !FocusSessionState.hasSession(prefs),
+                "a request whose page already closed never claims the timer");
+        check(FocusSessionState.begin(prefs, 1, clock, () -> true) == Claim.STARTED, "an open page's request does");
+        String token = FocusSessionState.token(prefs);
+        clock.advance(4 * MINUTE);
+        prefs.failCommits = true;
+        check(!FocusSessionState.pause(prefs, 1, token, clock) && FocusSessionState.isRunning(prefs),
+                "a pause that cannot be saved is reported as failed; the timer keeps running");
+        check(!FocusSessionState.clear(prefs, 1, token) && FocusSessionState.owner(prefs) == 1, "so is a failed clear");
+        prefs.failCommits = false;
+        check(FocusSessionState.pause(prefs, 1, token, clock) && FocusSessionState.elapsed(prefs, 1, clock) == 4 * MINUTE, "retrying works, time kept");
+        // Undoing a claim whose database work failed.
+        check(FocusSessionState.begin(prefs, 1, clock) == Claim.RESUMED, "resume");
+        clock.advance(MINUTE);
+        check(FocusSessionState.undoClaim(prefs, 1, token, Claim.RESUMED, clock) && !FocusSessionState.isRunning(prefs)
+                && FocusSessionState.elapsed(prefs, 1, clock) >= 4 * MINUTE, "an undone resume is paused again, earlier time kept");
+        MemoryPreferences fresh = new MemoryPreferences();
+        FocusSessionState.begin(fresh, 2, clock);
+        check(FocusSessionState.undoClaim(fresh, 2, FocusSessionState.token(fresh), Claim.STARTED, clock) && !FocusSessionState.hasSession(fresh),
+                "an undone new session is removed");
+        // Two pages of the same task: the older page holds the token of a session that was replaced.
+        MemoryPreferences shared = new MemoryPreferences();
+        FocusSessionState.begin(shared, 3, clock);
+        String pageA = FocusSessionState.token(shared);
+        FocusSessionState.clear(shared, 3, pageA);
+        FocusSessionState.begin(shared, 3, clock); // page B starts a new session for the same task
+        check(!FocusSessionState.pause(shared, 3, pageA, clock) && !FocusSessionState.clear(shared, 3, pageA) && FocusSessionState.isRunning(shared),
+                "page A cannot pause or clear page B's newer session of the same task");
+    }
+
     public static void main(String[] args) throws Exception {
         oldFlowRace();
         competingTasks();
@@ -195,6 +233,7 @@ public final class FocusSessionCheck {
         restarts(true);
         restarts(false);
         wallClockChanges();
+        persistenceAndLifecycle();
         System.out.println("PASS: " + checks + " focus-session ownership and restart assertions (P1-03, P1-04).");
     }
 }

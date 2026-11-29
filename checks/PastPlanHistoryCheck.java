@@ -9,6 +9,14 @@ import com.tempo.app.scheduler.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+/** Writes a history row's plan size directly (fixtures only). */
+final class DailyReviewSeed {
+    static void setPlanMinutes(AppDatabaseHelper helper, int scheduleId, int minutes) {
+        android.content.ContentValues v = new android.content.ContentValues(); v.put("plan_minutes", minutes);
+        helper.getWritableDatabase().update("schedule_items", v, "schedule_id=?", new String[]{String.valueOf(scheduleId)});
+    }
+}
+
 /**
  * P1-02: re-planning must keep what was planned earlier today. A missed automatic slot becomes
  * PAST_PLAN history (an ongoing one up to now), never reserves future time, is not duplicated by
@@ -151,6 +159,88 @@ public final class PastPlanHistoryCheck {
         check(review.plannedMinutes == 50 + 30, "history and its re-plan are counted once (" + review.plannedMinutes + ")");
     }
 
+    private static DailyReview reviewToday() {
+        return DailyReview.compute(today, day(1), slots.getScheduleByDate(date(today)), tasks.getTasksWithHistory(),
+                new TaskFeedbackDao(helper).getAllFeedback());
+    }
+    /** A re-plan at an earlier moment of today: slots before {@code minute} become history. */
+    private static void retireAt(int minute) {
+        slots.retireMissedGenerated(date(today), today + minute * MINUTE, today + minute * MINUTE);
+    }
+
+    /** P1-R03: every missed slot is kept, each plan version counts once, nothing grows or vanishes. */
+    private static void historySemantics() {
+        // Missed, re-planned, missed again, re-planned again: three versions of the same 60 minutes.
+        reset();
+        int id = task(60);
+        slot(id, today + 540 * MINUTE, today + 600 * MINUTE, false, "PLANNED");   // 09:00-10:00
+        retireAt(630);
+        slot(id, today + 660 * MINUTE, today + 720 * MINUTE, false, "PLANNED");   // 11:00-12:00
+        retireAt(750);
+        slot(id, today + 780 * MINUTE, today + 840 * MINUTE, false, "PLANNED");   // 13:00-14:00 (current)
+        check(rows(id, ScheduleItem.PAST_PLAN).size() == 2, "R03: a task missed twice keeps both history slots, none deleted");
+        check(reviewToday().plannedMinutes == 60, "R03: the same 60 minutes re-planned twice count once (" + reviewToday().plannedMinutes + ")");
+        // The same situation re-planned ten times within a minute adds nothing.
+        for (int i = 0; i < 10; i++) retireAt(750);
+        check(rows(id, ScheduleItem.PAST_PLAN).size() == 2 && reviewToday().plannedMinutes == 60, "R03: ten re-plans add no history and no minutes");
+
+        // Two real pieces of one task in the original plan, the second still running at the re-plan.
+        reset();
+        int split = task(50);
+        slot(split, today + 540 * MINUTE, today + 565 * MINUTE, false, "PLANNED"); // 09:00-09:25
+        slot(split, today + 570 * MINUTE, today + 595 * MINUTE, false, "PLANNED"); // 09:30-09:55
+        retireAt(580); // 09:40: the second piece is cut, but the plan held 50 minutes
+        slot(split, today + 600 * MINUTE, today + 640 * MINUTE, false, "PLANNED");
+        check(rows(split, ScheduleItem.PAST_PLAN).size() == 2, "R03: both pieces kept");
+        check(reviewToday().plannedMinutes == 50, "R03: the plan's real size (50) is kept although one piece was cut (" + reviewToday().plannedMinutes + ")");
+
+        // Partly done, then re-planned for the rest; then the remaining estimate is raised.
+        reset();
+        int partial = task(60);
+        slot(partial, today + 540 * MINUTE, today + 600 * MINUTE, false, "PLANNED");
+        learning.prepare(partial, today + 540 * MINUTE);
+        learning.save("r03-partial", partial, 20, 3, false, 40, today + 560 * MINUTE);
+        retireAt(630);
+        slot(partial, today + 660 * MINUTE, today + 700 * MINUTE, false, "PLANNED"); // the remaining 40
+        DailyReview afterPartial = reviewToday();
+        check(afterPartial.plannedMinutes == 60 && afterPartial.focusMinutes == 20, "R03: partly done: plan 60, focused 20, not 100");
+        slots.deleteScheduleByTaskId(partial);
+        slot(partial, today + 540 * MINUTE, today + 600 * MINUTE, false, ScheduleItem.PAST_PLAN);
+        ScheduleItem v1 = rows(partial, ScheduleItem.PAST_PLAN).get(0);
+        DailyReviewSeed.setPlanMinutes(helper, v1.getScheduleId(), 60);
+        slot(partial, today + 660 * MINUTE, today + 750 * MINUTE, false, "PLANNED"); // remaining raised to 90
+        check(reviewToday().plannedMinutes == 90, "R03: more remaining work planned later counts (" + reviewToday().plannedMinutes + ")");
+
+        // Finished early: the completed slot is history of what was done, the plan size stays.
+        reset();
+        int early = task(60);
+        slot(early, today + 540 * MINUTE, today + 600 * MINUTE, false, "PLANNED");
+        learning.prepare(early, today + 540 * MINUTE);
+        learning.save("r03-early", early, 30, 3, true, null, today + 570 * MINUTE);
+        DailyReview done = reviewToday();
+        check(done.completedTasks == 1 && done.focusMinutes == 30, "R03: early completion counted as completed with its real time");
+
+        // Manual and automatic slots of one task: the manual slot is part of the version size.
+        reset();
+        int mixed = task(60);
+        slot(mixed, today + 540 * MINUTE, today + 570 * MINUTE, false, "PLANNED");
+        slot(mixed, today + 900 * MINUTE, today + 930 * MINUTE, true, "PLANNED");
+        retireAt(600);
+        slot(mixed, today + 840 * MINUTE, today + 870 * MINUTE, false, "PLANNED");
+        check(reviewToday().plannedMinutes == 60, "R03: manual + automatic counted once (" + reviewToday().plannedMinutes + ")");
+        check(rows(mixed, "PLANNED").stream().anyMatch(ScheduleItem::isManuallyEdited), "R03: the manual slot itself is untouched");
+
+        // A corrected history record changes the time focused, not the plan.
+        reset();
+        int corrected = task(60);
+        slot(corrected, today + 540 * MINUTE, today + 600 * MINUTE, false, "PLANNED");
+        learning.prepare(corrected, today + 540 * MINUTE);
+        LearningStore.Saved saved = learning.save("r03-corrected", corrected, 30, 3, false, 30, today + 580 * MINUTE);
+        learning.correctRecord(saved.feedbackId, 0, 45, 3, today + 590 * MINUTE);
+        DailyReview afterCorrection = reviewToday();
+        check(afterCorrection.plannedMinutes == 60 && afterCorrection.focusMinutes == 45, "R03: a correction updates focus (45), plan stays 60");
+    }
+
     public static void main(String[] args) throws Exception {
         // An afternoon local clock: the morning is in the past and there is time left today.
         int hour = Calendar.getInstance(TimeZone.getTimeZone("UTC")).get(Calendar.HOUR_OF_DAY);
@@ -160,7 +250,7 @@ public final class PastPlanHistoryCheck {
         learning = new LearningStore(helper);
         Calendar c = Calendar.getInstance(); c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0);
         today = c.getTimeInMillis();
-        try { missedMorning(false); missedMorning(true); tenReplans(); ongoing(); completedAndManual(); rollback(); yesterdayReview(); }
+        try { missedMorning(false); missedMorning(true); tenReplans(); ongoing(); completedAndManual(); rollback(); yesterdayReview(); historySemantics(); }
         finally { helper.close(); }
         System.out.println("PASS: " + checks + " past-plan history assertions (P1-02) on real SQLite.");
     }

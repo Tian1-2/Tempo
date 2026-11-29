@@ -42,8 +42,12 @@ public final class FocusSessionState {
         /** This task's session is already running (another page started it); nothing changed. */
         ALREADY_RUNNING,
         /** Another task owns the timer; nothing changed. */
-        OTHER_TASK;
-        public boolean owned() { return this != OTHER_TASK; }
+        OTHER_TASK,
+        /** The request was withdrawn (its page closed) before it could claim; nothing changed. */
+        CANCELLED,
+        /** The session could not be saved (SharedPreferences commit failed); nothing changed. */
+        NOT_SAVED;
+        public boolean owned() { return this == STARTED || this == RESUMED || this == ALREADY_RUNNING; }
     }
 
     public enum Recovery { NONE, CLOCK_CHANGED, RESTARTED }
@@ -85,6 +89,17 @@ public final class FocusSessionState {
      * tapping Start twice never resets its start.
      */
     public static synchronized Claim begin(SharedPreferences prefs, int taskId, Clock clock) {
+        return begin(prefs, taskId, clock, null);
+    }
+
+    /**
+     * Like {@link #begin(SharedPreferences, int, Clock)}; {@code stillWanted} is asked inside the same
+     * lock, right before claiming, so a page that closed before this point can never start a timer
+     * (pages close by setting their flag while holding this class's lock, see LearningRepository).
+     */
+    public static synchronized Claim begin(SharedPreferences prefs, int taskId, Clock clock,
+                                           java.util.function.BooleanSupplier stillWanted) {
+        if (stillWanted != null && !stillWanted.getAsBoolean()) return Claim.CANCELLED;
         normalize(prefs, clock);
         int active = prefs.getInt("taskId", NONE);
         if (active != NONE && active != taskId) return Claim.OTHER_TASK;
@@ -96,8 +111,19 @@ public final class FocusSessionState {
         if (!prefs.contains("sessionStartWall")) editor.putLong("sessionStartWall", wall);
         if (!prefs.contains("timingTrusted")) editor.putBoolean("timingTrusted", prefs.getLong("elapsed", 0) == 0);
         if (prefs.getString("sessionToken", null) == null) editor.putString("sessionToken", UUID.randomUUID().toString());
-        editor.commit();
+        if (!editor.commit()) return Claim.NOT_SAVED;
         return active == taskId ? Claim.RESUMED : Claim.STARTED;
+    }
+
+    /**
+     * Undoes a claim that this caller made a moment ago when the work it belonged to failed (for
+     * example the learning transaction did not commit, P1-R02): a new session is removed, a resumed
+     * one is paused again. Only the session with {@code token} is touched; returns whether it was.
+     */
+    public static synchronized boolean undoClaim(SharedPreferences prefs, int taskId, String token, Claim claim, Clock clock) {
+        if (claim == Claim.STARTED) return clear(prefs, taskId, token);
+        if (claim == Claim.RESUMED) return pause(prefs, taskId, token, clock);
+        return false;
     }
 
     /**
@@ -109,7 +135,7 @@ public final class FocusSessionState {
         String token = prefs.getString("sessionToken", null);
         if (token == null) {
             token = UUID.randomUUID().toString();
-            prefs.edit().putString("sessionToken", token).commit();
+                if (!prefs.edit().putString("sessionToken", token).commit()) return null;
         }
         return token;
     }
@@ -126,25 +152,13 @@ public final class FocusSessionState {
             String segments = prefs.getString("segments", "");
             edit.putString("segments", segments + (segments.isEmpty() ? "" : ";") + wall + "," + (wall + running));
         } else edit.putBoolean("timingTrusted", false);
-        edit.putLong("elapsed", prefs.getLong("elapsed", 0) + running).putLong("started", 0).putLong("startedWall", 0).commit();
-        return true;
+        return edit.putLong("elapsed", prefs.getLong("elapsed", 0) + running).putLong("started", 0).putLong("startedWall", 0).commit();
     }
 
     /** Ends the session (saved or discarded) if it is {@code taskId}'s with {@code token}. */
     public static synchronized boolean clear(SharedPreferences prefs, int taskId, String token) {
         if (!owns(prefs, taskId, token)) return false;
-        prefs.edit().clear().commit();
-        return true;
-    }
-
-    /**
-     * Drops a session whose task no longer exists (deleted or a sample), identified by the task the
-     * caller saw; a different session that started meanwhile is not touched.
-     */
-    public static synchronized boolean clearOrphan(SharedPreferences prefs, int taskId) {
-        if (prefs.getInt("taskId", NONE) != taskId) return false;
-        prefs.edit().clear().commit();
-        return true;
+        return prefs.edit().clear().commit();
     }
 
     /**
@@ -161,8 +175,11 @@ public final class FocusSessionState {
         boolean sameBoot = sameBoot(prefs, started, clock);
         if (sameBoot && SessionTiming.clocksAgree(startedWall, started, wall, monotonic)) return Recovery.NONE;
         long kept = prefs.getLong("elapsed", 0) + (sameBoot ? Math.max(0, monotonic - started) : 0);
-        prefs.edit().putLong("elapsed", kept).putLong("started", 0).putLong("startedWall", 0)
-                .putBoolean("timingTrusted", false).putBoolean("needsReview", true).commit();
+        if (!prefs.edit().putLong("elapsed", kept).putLong("started", 0).putLong("startedWall", 0)
+                .putBoolean("timingTrusted", false).putBoolean("needsReview", true).commit()) {
+            // Not saved: the stored session is unchanged and is normalized again on the next read.
+            return Recovery.NONE;
+        }
         return sameBoot ? Recovery.CLOCK_CHANGED : Recovery.RESTARTED;
     }
 

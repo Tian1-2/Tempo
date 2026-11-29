@@ -3,6 +3,8 @@ import java.util.*;
 /** Test-only in-memory SharedPreferences; an edit is applied atomically on commit, like Android's. */
 public final class MemoryPreferences implements SharedPreferences {
     private final Map<String, Object> values = new HashMap<>();
+    /** Test switch: commit() fails (returns false, nothing written), like a full or broken disk. */
+    public volatile boolean failCommits;
     public synchronized Map<String, ?> getAll() { return new HashMap<>(values); }
     public synchronized String getString(String k, String d) { Object v = values.get(k); return v == null ? d : (String) v; }
     @SuppressWarnings("unchecked")
@@ -24,6 +26,7 @@ public final class MemoryPreferences implements SharedPreferences {
             public Editor remove(String k) { removed.add(k); return this; }
             public Editor clear() { clear = true; return this; }
             public boolean commit() {
+                if (failCommits) return false;
                 synchronized (MemoryPreferences.this) {
                     if (clear) values.clear();
                     for (String k : removed) values.remove(k);

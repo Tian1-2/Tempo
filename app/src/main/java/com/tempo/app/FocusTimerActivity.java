@@ -187,8 +187,13 @@ public class FocusTimerActivity extends AppCompatActivity {
     private boolean hasOwnSession() { return FocusSessionState.owner(prefs()) == taskId; }
     private boolean isRunning() { return hasOwnSession() && FocusSessionState.isRunning(prefs()); }
     private long elapsed() { return FocusSessionState.elapsed(prefs(), taskId, timeSource); }
-    /** The token of this task's session as this page sees it now; actions taken later carry it. */
-    private String ownToken() { return FocusSessionState.ensureToken(prefs(), taskId); }
+    /**
+     * The session this page last showed (P1-R02). Actions use this token rather than re-reading it,
+     * so if another page replaced the session in the meantime, the action is refused instead of being
+     * applied to a session the user has not seen; the next refresh shows the new one.
+     */
+    private String shownToken;
+    private String ownToken() { return shownToken; }
     private void offerDiscard() {
         String token = ownToken();
         new AlertDialog.Builder(this).setTitle("Discard this session?")
@@ -208,17 +213,31 @@ public class FocusTimerActivity extends AppCompatActivity {
                     .setPositiveButton("OK", null).show(); return;
         }
         if (taskId <= 0) { // sample task: nothing is learned or saved
-            if (!FocusSessionState.begin(prefs(), taskId, timeSource).owned()) showOtherTaskRunning();
+            FocusSessionState.Claim claim = FocusSessionState.begin(prefs(), taskId, timeSource);
+            if (claim == FocusSessionState.Claim.NOT_SAVED) showMessage("The timer could not be saved. Please try again.");
+            else if (!claim.owned()) showOtherTaskRunning();
+            refresh();
             return;
         }
         preparing = true; refresh();
         final SharedPreferences store = prefs();
         final FocusSessionState.Clock clocks = timeSource;
+        final LearningRepository repository = learning;
         // The ownership check and the session write happen together, on the learning thread, inside
-        // the transaction that freezes the learning snapshot (P1-03, P1-07).
-        learning.begin(taskId, () -> {
-            FocusSessionState.Claim claim = FocusSessionState.begin(store, taskId, clocks);
-            return !claim.owned() ? null : claim == FocusSessionState.Claim.STARTED;
+        // the transaction that freezes the learning snapshot (P1-03, P1-07). The page's open state is
+        // checked inside the claim itself, and a claim whose transaction fails is undone (P1-R02).
+        learning.begin(taskId, new LearningStore.OwnershipClaim() {
+            private FocusSessionState.Claim claim;
+            private String token;
+            @Override public Boolean claim() {
+                claim = FocusSessionState.begin(store, taskId, clocks, repository::isOpen);
+                if (claim == FocusSessionState.Claim.CANCELLED) throw new IllegalStateException("The timer page was closed before the timer started.");
+                if (claim == FocusSessionState.Claim.NOT_SAVED) throw new IllegalStateException("The timer could not be saved. Please try again.");
+                if (!claim.owned()) return null;
+                token = FocusSessionState.token(store);
+                return claim == FocusSessionState.Claim.STARTED;
+            }
+            @Override public void undo() { FocusSessionState.undoClaim(store, taskId, token, claim, clocks); }
         }, new TaskRepository.Callback<LearningStore.Begun>() {
             @Override public void onSuccess(LearningStore.Begun result) {
                 preparing = false;
@@ -231,11 +250,17 @@ public class FocusTimerActivity extends AppCompatActivity {
             }
         });
     }
+    private void showMessage(String message) {
+        if (!gone()) new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show();
+    }
     private void showOtherTaskRunning() {
         new AlertDialog.Builder(this).setMessage("Finish the timer that is running for another task first.")
                 .setPositiveButton("OK", null).show();
     }
-    private void pause() { FocusSessionState.pause(prefs(), taskId, ownToken(), timeSource); }
+    private void pause() {
+        if (!FocusSessionState.pause(prefs(), taskId, ownToken(), timeSource) && hasOwnSession())
+            showMessage("The timer changed on another screen or could not be saved. Check it and try again.");
+    }
     private void reviewPreviousDaySession() {
         SharedPreferences state = prefs();
         if (!FocusSessionState.isFromEarlierDay(state, System.currentTimeMillis()) || isFinishing()) return;
@@ -250,7 +275,7 @@ public class FocusTimerActivity extends AppCompatActivity {
                                     new TaskRepository.Callback<com.tempo.app.model.Task>() {
                                         @Override public void onSuccess(com.tempo.app.model.Task task) {
                                             if (gone()) return;
-                                            if (task == null) { discardOrphan(previousTask); return; }
+                                            if (task == null) { discardOrphan(previousTask, previousToken); return; }
                                             Intent intent = new Intent(FocusTimerActivity.this, FocusTimerActivity.class);
                                             intent.putExtra("taskId", task.getTaskId());
                                             intent.putExtra("title", task.getTitle());
@@ -278,11 +303,12 @@ public class FocusTimerActivity extends AppCompatActivity {
                 .setNegativeButton("Later", (dialog, which) -> finish()).show();
     }
     /** The previous session's task was deleted or was a sample: nothing to open, so drop it. */
-    private void discardOrphan(int orphanTask) {
+    private void discardOrphan(int orphanTask, String orphanToken) {
         new AlertDialog.Builder(this).setTitle("Previous session can't be opened")
                 .setMessage("The task of the earlier focus session no longer exists. Discard that session to continue.")
                 .setPositiveButton("Discard session", (d, w) -> {
-                    if (FocusSessionState.clearOrphan(prefs(), orphanTask)) com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                    // Only the session that was found orphaned (task and token), never a newer one.
+                    if (FocusSessionState.clear(prefs(), orphanTask, orphanToken)) com.tempo.app.scheduler.AutoScheduler.replan(this, null);
                     refresh();
                 })
                 .setNegativeButton("Later", (d, w) -> finish()).show();
@@ -298,6 +324,7 @@ public class FocusTimerActivity extends AppCompatActivity {
                     : "Timer stopped after a restart. Resume, or use Finish to discard the empty session.",
                     android.widget.Toast.LENGTH_LONG).show();
         }
+        shownToken = hasOwnSession() ? FocusSessionState.ensureToken(prefs(), taskId) : null;
         long seconds = elapsed() / 1000;
         clock.setText(String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60));
         boolean running = isRunning();
@@ -323,7 +350,9 @@ public class FocusTimerActivity extends AppCompatActivity {
     private void finishSession() {
         if (preparing || !hasOwnSession()) return;
         String token = ownToken();
-        FocusSessionState.pause(prefs(), taskId, token, timeSource); refresh();
+        // The session must still be the one shown; otherwise show the current one first.
+        if (token == null || !FocusSessionState.pause(prefs(), taskId, token, timeSource)) { refresh(); return; }
+        refresh();
         if (taskId <= 0) {
             new AlertDialog.Builder(this).setMessage("This is a sample task, so nothing will be saved. Use a real task to record time.")
                     .setPositiveButton("End", (d, w) -> { FocusSessionState.clear(prefs(), taskId, token); finish(); })

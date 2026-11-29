@@ -127,6 +127,52 @@ public final class LearningSnapshotCheck {
             learning.begin(crash, now, claimFor(prefs, crash, clock)); // resumes, snapshot was missing
             check(snapshot(crash) != null && snapshot(crash)[2] == 0, "a snapshot made after work began is not evaluable");
 
+            // P1-R02: the timer was claimed but the transaction failed -> the claim is undone.
+            int failing = task("Commit fails", 30);
+            MemoryPreferences store = new MemoryPreferences();
+            learning.afterClaim = () -> { throw new IllegalStateException("simulated database failure"); };
+            String[] token = {null};
+            LearningStore.OwnershipClaim claim = new LearningStore.OwnershipClaim() {
+                FocusSessionState.Claim c;
+                public Boolean claim() { c = FocusSessionState.begin(store, failing, clock); token[0] = FocusSessionState.token(store); return c.owned() ? c == FocusSessionState.Claim.STARTED : null; }
+                public void undo() { FocusSessionState.undoClaim(store, failing, token[0], c, clock); }
+            };
+            boolean thrown = false;
+            try { learning.begin(failing, now, claim); } catch (IllegalStateException e) { thrown = true; }
+            learning.afterClaim = null;
+            check(thrown && snapshot(failing) == null && !FocusSessionState.hasSession(store),
+                    "claim succeeded but the database failed: no snapshot and no timer left behind");
+            // SharedPreferences could not be written: nothing starts, nothing is frozen.
+            store.failCommits = true;
+            boolean refusedSave = false;
+            try {
+                learning.begin(failing, now, () -> {
+                    FocusSessionState.Claim c = FocusSessionState.begin(store, failing, clock);
+                    if (c == FocusSessionState.Claim.NOT_SAVED) throw new IllegalStateException("The timer could not be saved.");
+                    return c.owned() ? c == FocusSessionState.Claim.STARTED : null;
+                });
+            } catch (IllegalStateException e) { refusedSave = e.getMessage().contains("could not be saved"); }
+            store.failCommits = false;
+            check(refusedSave && snapshot(failing) == null && !FocusSessionState.hasSession(store), "a timer that cannot be saved is reported, nothing frozen");
+            // The page closed while the request waited: the claim is cancelled, nothing frozen.
+            boolean cancelled = false;
+            try {
+                learning.begin(failing, now, () -> {
+                    FocusSessionState.Claim c = FocusSessionState.begin(store, failing, clock, () -> false);
+                    if (c == FocusSessionState.Claim.CANCELLED) throw new IllegalStateException("closed");
+                    return c.owned() ? c == FocusSessionState.Claim.STARTED : null;
+                });
+            } catch (IllegalStateException e) { cancelled = true; }
+            check(cancelled && snapshot(failing) == null && !FocusSessionState.hasSession(store), "a closed page's request freezes nothing");
+            // Feedback saved twice with the same session token: one record.
+            learning.begin(failing, now, claimFor(store, failing, clock));
+            String session = FocusSessionState.token(store);
+            learning.save(session, failing, 20, 3, false, null, now + 30 * MINUTE);
+            learning.save(session, failing, 20, 3, false, null, now + 31 * MINUTE);
+            try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM task_feedback WHERE task_id=?", new String[]{String.valueOf(failing)})) {
+                c.moveToFirst(); check(c.getInt(0) == 1, "repeated feedback for one session is saved once");
+            }
+
             // Manual record vs timer record (existing rules unchanged).
             int manual = task("Manual", 30);
             learning.save("manual-1", manual, 30, 3, true, null, "MANUAL", "", false, now);

@@ -37,6 +37,15 @@ public class ScheduleItem {
     public boolean isManuallyEdited() { return manuallyEdited; }
     public void setManuallyEdited(boolean manuallyEdited) { this.manuallyEdited = manuallyEdited; }
 
+    /**
+     * For PAST_PLAN history kept by a re-plan (DB V10): the size of the whole plan for this task on
+     * that day at the moment it was retired, so DailyReview can count each version of a plan once.
+     * Null for every other row and for history written before V10.
+     */
+    private Integer planMinutes;
+    public Integer getPlanMinutes() { return planMinutes; }
+    public void setPlanMinutes(Integer planMinutes) { this.planMinutes = planMinutes; }
+
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
 }

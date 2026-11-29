@@ -91,9 +91,13 @@ public final class DailyReview {
 
         Set<Integer> planned = new HashSet<>();
         Set<Integer> pending = new HashSet<>();
-        // A missed slot kept as PAST_PLAN history and the slot that work was re-planned into describe
-        // the same work: per task, the day's plan is the larger of the two, never their sum.
-        Map<Integer, Integer> currentMinutes = new HashMap<>(), historyMinutes = new HashMap<>();
+        // Planned minutes for a day: per task, the most work that was planned for it on that day at
+        // any one time (P1-R03). The current plan is one version; each re-plan that kept missed slots
+        // as PAST_PLAN history recorded the size of the version it replaced (plan_minutes). Taking the
+        // largest version counts re-planned work once, keeps work added later (e.g. more remaining
+        // time), and does not grow with repeated re-plans. History from before V10 has no size and
+        // counts as one version of its own minutes, as before.
+        Map<Integer, Integer> currentMinutes = new HashMap<>(), legacyHistory = new HashMap<>(), largestVersion = new HashMap<>();
         if (daySchedule != null) for (ScheduleItem item : daySchedule) {
             if (item == null || "CANCELLED".equals(item.getStatus())) continue; // cancelled after early completion
             planned.add(item.getTaskId());
@@ -101,12 +105,14 @@ public final class DailyReview {
             if ("PLANNED".equals(item.getStatus()) && task != null && !task.isArchived()
                     && !"COMPLETED".equals(task.getStatus())) pending.add(item.getTaskId());
             int length = (int) Math.max(0, (item.getEndTime() - item.getStartTime()) / 60_000L);
-            (ScheduleItem.PAST_PLAN.equals(item.getStatus()) ? historyMinutes : currentMinutes)
-                    .merge(item.getTaskId(), length, Integer::sum);
+            if (!ScheduleItem.PAST_PLAN.equals(item.getStatus())) currentMinutes.merge(item.getTaskId(), length, Integer::sum);
+            else if (item.getPlanMinutes() == null) legacyHistory.merge(item.getTaskId(), length, Integer::sum);
+            else largestVersion.merge(item.getTaskId(), Math.max(0, item.getPlanMinutes()), Math::max);
         }
         int plannedMinutes = 0;
         for (int id : planned) {
-            plannedMinutes += Math.max(currentMinutes.getOrDefault(id, 0), historyMinutes.getOrDefault(id, 0));
+            plannedMinutes += Math.max(currentMinutes.getOrDefault(id, 0),
+                    Math.max(legacyHistory.getOrDefault(id, 0), largestVersion.getOrDefault(id, 0)));
         }
         Set<Integer> completedByEnd = new HashSet<>();
         Set<Integer> finishedOnDay = new HashSet<>();

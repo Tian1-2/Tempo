@@ -26,6 +26,8 @@ public class ScheduleDao {
         item.setEndTime(cursor.getLong(cursor.getColumnIndexOrThrow("end_time")));
         item.setManuallyEdited(cursor.getInt(cursor.getColumnIndexOrThrow("is_manually_edited")) == 1);
         item.setStatus(cursor.getString(cursor.getColumnIndexOrThrow("status")));
+        int plan = cursor.getColumnIndex("plan_minutes");
+        if (plan >= 0 && !cursor.isNull(plan)) item.setPlanMinutes(cursor.getInt(plan));
         return item;
     }
 
@@ -38,6 +40,7 @@ public class ScheduleDao {
         values.put("end_time", item.getEndTime());
         values.put("is_manually_edited", item.isManuallyEdited() ? 1 : 0);
         values.put("status", item.getStatus());
+        if (item.getPlanMinutes() != null) values.put("plan_minutes", item.getPlanMinutes());
         return db.insert("schedule_items", null, values);
     }
 
@@ -98,38 +101,46 @@ public class ScheduleDao {
      * Keeps what was planned before a re-plan. Automatic PLANNED slots on {@code date} that started
      * before {@code before} become {@link ScheduleItem#PAST_PLAN} history ending at {@code cutAt} at
      * the latest, so an ongoing slot keeps only its elapsed part and the rest is planned again.
-     * History never reserves time: the scheduler and every capacity query skip PAST_PLAN. When the
-     * task already has history on this date, a newly missed slot is only a re-plan of that same work
-     * and is removed instead, so repeated re-plans cannot pile up history. Manual and completed slots
-     * are not touched. Returns the number of slots kept as history.
+     * History never reserves time: the scheduler and every capacity query skip PAST_PLAN. Every missed
+     * slot is kept (P1-R03); each records in {@code plan_minutes} how much work the whole plan held
+     * for its task on that day at this moment (missed, upcoming, manual and completed slots), measured
+     * before anything is cut. DailyReview then counts each plan version once, by its largest size,
+     * so re-planning the same work never adds up and nothing is lost. Repeating a re-plan within the
+     * same minute converts nothing new. Manual and completed slots are not touched. Returns the number
+     * of slots kept as history.
      */
     public int retireMissedGenerated(String date, long before, long cutAt) {
         SQLiteDatabase db = dbHelper.getWritableDatabase();
         db.beginTransaction();
         try {
-            java.util.Set<Integer> hadHistory = new java.util.HashSet<>();
-            try (Cursor c = db.rawQuery("SELECT DISTINCT task_id FROM schedule_items WHERE scheduled_date = ? AND status = ?",
-                    new String[]{date, ScheduleItem.PAST_PLAN})) {
-                while (c.moveToNext()) hadHistory.add(c.getInt(0));
-            }
             List<long[]> missed = new ArrayList<>();
             try (Cursor c = db.rawQuery("SELECT schedule_id, task_id, start_time, end_time FROM schedule_items "
                     + "WHERE scheduled_date = ? AND is_manually_edited = 0 AND status = 'PLANNED' AND start_time < ?",
                     new String[]{date, String.valueOf(before)})) {
                 while (c.moveToNext()) missed.add(new long[]{c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3)});
             }
+            // The size of the current plan version per task, before any slot is cut.
+            java.util.Map<Long, Long> version = new java.util.HashMap<>();
+            try (Cursor c = db.rawQuery("SELECT task_id, COALESCE(SUM((end_time - start_time) / 60000), 0) FROM schedule_items "
+                    + "WHERE scheduled_date = ? AND status IN ('PLANNED','COMPLETED','SKIPPED') GROUP BY task_id",
+                    new String[]{date})) {
+                while (c.moveToNext()) version.put(c.getLong(0), c.getLong(1));
+            }
             int kept = 0;
             for (long[] row : missed) {
                 String id = String.valueOf(row[0]);
                 long end = Math.min(row[3], cutAt);
-                if (hadHistory.contains((int) row[1]) || end <= row[2]) {
-                    db.delete("schedule_items", "schedule_id = ?", new String[]{id});
+                if (end <= row[2]) { // nothing of it has passed: not history, it is simply re-planned
+                    if (db.delete("schedule_items", "schedule_id = ?", new String[]{id}) != 1)
+                        throw new IllegalStateException("Could not remove schedule item " + id);
                     continue;
                 }
                 ContentValues values = new ContentValues();
                 values.put("status", ScheduleItem.PAST_PLAN);
                 values.put("end_time", end);
-                db.update("schedule_items", values, "schedule_id = ?", new String[]{id});
+                values.put("plan_minutes", version.getOrDefault(row[1], (row[3] - row[2]) / 60_000L));
+                if (db.update("schedule_items", values, "schedule_id = ?", new String[]{id}) != 1)
+                    throw new IllegalStateException("Could not keep schedule item " + id + " as history");
                 kept++;
             }
             db.setTransactionSuccessful();

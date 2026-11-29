@@ -46,6 +46,13 @@ public final class LearningRepository {
             return store.begin(taskId, System.currentTimeMillis(), ownership);
         }, callback);
     }
+
+    /**
+     * Whether the page that owns this repository is still open. Claims check this inside
+     * FocusSessionState's lock and {@link #close} sets it under the same lock, so "the page closed"
+     * and "the timer was claimed" can never both happen for one request (P1-R02).
+     */
+    public boolean isOpen() { return !closed; }
     public void refresh(TaskRepository.Callback<Void> callback) {
         run(store -> { store.refreshPredictions(System.currentTimeMillis()); return null; }, callback);
     }
@@ -71,5 +78,8 @@ public final class LearningRepository {
     public void correct(long id,int revision,Integer minutes,int rating,TaskRepository.Callback<Void> callback) {
         run(store->{store.correctRecord(id,revision,minutes,rating,System.currentTimeMillis());return null;},callback);
     }
-    public void close() { closed = true; main.removeCallbacksAndMessages(null); }
+    public void close() {
+        synchronized (com.tempo.app.FocusSessionState.class) { closed = true; }
+        main.removeCallbacksAndMessages(null);
+    }
 }

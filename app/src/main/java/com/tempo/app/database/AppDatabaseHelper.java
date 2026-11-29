@@ -18,7 +18,8 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
      */
     // V7: indexes; V8: fixed_commitments table; V9: schedule_state (stale-plan revision + triggers)
     // and task_submissions (one task per add-task action)
-    private static final int DATABASE_VERSION = 9;
+    // V10: schedule_items.plan_minutes (size of a retired plan version, for the daily review)
+    private static final int DATABASE_VERSION = 10;
 
     public AppDatabaseHelper(Context context) {
         super(context, DATABASE_NAME, null, DATABASE_VERSION);
@@ -95,6 +96,7 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
                         "end_time INTEGER NOT NULL, " +
                         "is_manually_edited INTEGER DEFAULT 0, " +
                         "status TEXT DEFAULT 'PLANNED', " +
+                        "plan_minutes INTEGER, " +
                         "FOREIGN KEY(task_id) REFERENCES tasks(task_id)" +
                         ")"
         );
@@ -114,6 +116,10 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
         }
         if (!hasColumn(db, "user_profile", "fixed_blocks")) {
             db.execSQL("ALTER TABLE user_profile ADD COLUMN fixed_blocks TEXT");
+        }
+        // V10: nullable, so existing history keeps its earlier meaning (counted as one version).
+        if (!hasColumn(db, "schedule_items", "plan_minutes")) {
+            db.execSQL("ALTER TABLE schedule_items ADD COLUMN plan_minutes INTEGER");
         }
         // Older builds stored a deleted task as status DELETED. Deleting is now archiving: keep the
         // task's real outcome and mark it archived. Recover only documented outcomes.

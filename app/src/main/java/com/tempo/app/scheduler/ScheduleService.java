@@ -29,6 +29,84 @@ import java.util.Set;
 public final class ScheduleService {
     private static final long MINUTE = 60_000L;
 
+    /** The revision the most recent plan of this instance was made from (P1-R01); -1 before any. */
+    public long attemptedRevision = -1;
+    /**
+     * Test seam (P1-R01): runs right after a plan has read the revision it is made from, while its
+     * transaction is open. Null in the app.
+     */
+    public Runnable afterRevisionRead;
+    /** Test seam (P1-R01): runs after planAll() has read the pending tasks, before it decides. */
+    public Runnable afterPendingRead;
+
+    /** What {@link #planAll} did. */
+    public static final class Outcome {
+        public final ScheduleGenerator.Result result;
+        public final boolean noProfile, nothingToPlan;
+        public final String problem;
+        public final long revision;
+        private Outcome(ScheduleGenerator.Result result, boolean noProfile, boolean nothingToPlan, String problem, long revision) {
+            this.result = result; this.noProfile = noProfile; this.nothingToPlan = nothingToPlan;
+            this.problem = problem; this.revision = revision;
+        }
+    }
+
+    /**
+     * The whole "plan everything" step used by AutoScheduler (P1-R01). The revision, the profile and
+     * the pending tasks are read in one transaction, so "nothing to plan" is decided and recorded for
+     * exactly the data that was looked at: a task saved meanwhile waits for the transaction and raises
+     * the revision afterwards, leaving the plan stale. A plan from a stale state is always a full one.
+     * Throws when planning fails; {@link #attemptedRevision} then names the revision that failed.
+     */
+    public Outcome planAll(boolean keepUpcoming, ScheduleConstraintsProvider provider) {
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("ScheduleService must run on a background thread");
+        android.database.sqlite.SQLiteDatabase db = RepositoryProvider.getDatabaseHelper().getWritableDatabase();
+        long now = System.currentTimeMillis();
+        long revision;
+        db.beginTransaction();
+        try {
+            ScheduleState.Snapshot state = ScheduleState.read(db);
+            revision = state.revision;
+            attemptedRevision = revision;
+            if (afterRevisionRead != null) afterRevisionRead.run();
+            if (state.dirty()) keepUpcoming = false; // kept slots may no longer be right
+            UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
+            if (profile == null) { db.setTransactionSuccessful(); return new Outcome(null, true, false, null, revision); }
+            List<Task> pending = RepositoryProvider.getTaskRepository().getPendingTasksSync();
+            if (afterPendingRead != null) afterPendingRead.run();
+            try {
+                com.tempo.app.planning.GenerationPreflight.check(profile, pending);
+            } catch (com.tempo.app.planning.GenerationPreflight.Problem problem) {
+                if (problem.action != com.tempo.app.planning.GenerationPreflight.Action.ADD_TASK) {
+                    ScheduleState.markFailed(db, revision, problem.getMessage(), now);
+                    db.setTransactionSuccessful();
+                    return new Outcome(null, false, false, problem.getMessage(), revision);
+                }
+                // Nothing pending: automatic slots still ahead can only belong to tasks that are no
+                // longer open, so they go; then exactly this revision counts as planned.
+                db.delete("schedule_items", "is_manually_edited = 0 AND status = 'PLANNED' AND start_time >= ? "
+                        + "AND task_id NOT IN (SELECT task_id FROM tasks WHERE archived = 0 AND status IN ('PENDING','IN_PROGRESS'))",
+                        new String[]{String.valueOf(now)});
+                ScheduleState.markPlanned(db, revision, now);
+                db.setTransactionSuccessful();
+                return new Outcome(null, false, true, null, revision);
+            }
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        ScheduleGenerator.Result result;
+        if (keepUpcoming) {
+            try {
+                result = generateRange(HORIZON_DAYS, provider, true);
+            } catch (IllegalArgumentException stale) {
+                android.util.Log.i("ScheduleService", "Kept slots no longer fit; re-planning fully", stale);
+                result = generateRange(HORIZON_DAYS, provider, false);
+            }
+        } else {
+            result = generateRange(HORIZON_DAYS, provider, false);
+        }
+        return new Outcome(result, false, false, null, attemptedRevision);
+    }
+
     public ScheduleGenerator.Result generateAndSave(String date, List<Interval> fixedBusyIntervals) {
         return generateAndSave(date, new ScheduleConstraintsProvider.DayConstraints(
                 fixedBusyIntervals, Collections.<Interval>emptyList()));
@@ -208,6 +286,8 @@ public final class ScheduleService {
         try {
             // The data this plan is made from (P1-08); later changes raise the revision again.
             long revision = ScheduleState.read(db).revision;
+            attemptedRevision = revision;
+            if (afterRevisionRead != null) afterRevisionRead.run();
             releaseConflictingLocks(dates, provider, now);
             LearningStore learning = new LearningStore(RepositoryProvider.getDatabaseHelper());
             learning.refreshPredictions(now);

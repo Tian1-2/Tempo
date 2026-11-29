@@ -106,10 +106,14 @@ public final class ScheduleState {
         db.update("schedule_state", values, "id = 1 AND planned_revision <= ?", new String[]{String.valueOf(revision)});
     }
 
-    /** Records a failed attempt; the saved data and the last good plan stay as they are. */
-    public static void markFailed(SQLiteDatabase db, String error, long now) {
+    /**
+     * Records a failed attempt at {@code attemptedRevision} (the revision the plan was made from, not
+     * whatever is current afterwards, so a newer change is retried at once). The saved data and the
+     * last good plan stay as they are.
+     */
+    public static void markFailed(SQLiteDatabase db, long attemptedRevision, String error, long now) {
         ContentValues values = new ContentValues();
-        values.put("failed_revision", read(db).revision);
+        values.put("failed_revision", attemptedRevision);
         values.put("attempted_at", now);
         values.put("last_error", error == null ? "Planning failed" : error);
         db.update("schedule_state", values, "id = 1", null);
