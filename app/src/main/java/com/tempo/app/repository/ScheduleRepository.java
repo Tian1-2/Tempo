@@ -8,17 +8,21 @@ import com.tempo.app.model.ScheduleItem;
 
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class ScheduleRepository {
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private final ScheduleDao scheduleDao;
 
     public ScheduleRepository(ScheduleDao scheduleDao) {
+        this(scheduleDao, RepositoryProvider.getExecutor());
+    }
+
+    public ScheduleRepository(ScheduleDao scheduleDao, ExecutorService executor) {
         this.scheduleDao = scheduleDao;
+        this.executor = executor;
     }
 
     // Reuses TaskRepository.Callback

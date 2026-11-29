@@ -22,11 +22,12 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
         super(context, DATABASE_NAME, null, DATABASE_VERSION);
     }
 
-    // Enable foreign keys (SQLite does not enforce them unless asked)
+    // Enable foreign keys and WAL so concurrent reads and writes across the app do not lock out.
     @Override
     public void onConfigure(SQLiteDatabase db) {
         super.onConfigure(db);
         db.setForeignKeyConstraintsEnabled(true);
+        db.enableWriteAheadLogging();
     }
 
     @Override

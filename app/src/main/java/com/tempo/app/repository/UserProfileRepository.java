@@ -7,17 +7,21 @@ import com.tempo.app.database.UserProfileDao;
 import com.tempo.app.model.UserProfile;
 
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class UserProfileRepository {
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private final UserProfileDao userProfileDao;
 
     public UserProfileRepository(UserProfileDao userProfileDao) {
+        this(userProfileDao, RepositoryProvider.getExecutor());
+    }
+
+    public UserProfileRepository(UserProfileDao userProfileDao, ExecutorService executor) {
         this.userProfileDao = userProfileDao;
+        this.executor = executor;
     }
 
     public void getProfile(TaskRepository.Callback<UserProfile> callback) {

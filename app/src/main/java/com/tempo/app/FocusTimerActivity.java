@@ -149,7 +149,7 @@ public class FocusTimerActivity extends AppCompatActivity {
         });
         footer.addView(toggle, new LinearLayout.LayoutParams(-1, dp(56)));
         space(footer, 10);
-        finishAction = action("Finish and review", Color.WHITE, true);
+        finishAction = action("Finish and review", com.tempo.app.ui.Ui.CARD, true);
         finishAction.setOnClickListener(v -> { if (elapsed() > 0) finishSession(); });
         footer.addView(finishAction, new LinearLayout.LayoutParams(-1, dp(54)));
         page.addView(footer);

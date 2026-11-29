@@ -154,11 +154,12 @@ public class ScheduleDao {
                 "schedule_id = ? AND scheduled_date = ? AND status = ?",
                 new String[]{String.valueOf(scheduleId), date, "PLANNED"}, null, null, null);
              Cursor conflict = db.query("schedule_items", new String[]{"schedule_id"},
-                "scheduled_date = ? AND schedule_id <> ? AND status <> 'CANCELLED' AND start_time < ? AND end_time > ?",
+                "scheduled_date = ? AND schedule_id <> ? AND COALESCE(status, 'PLANNED') NOT IN ('CANCELLED', 'PAST_PLAN') AND start_time < ? AND end_time > ?",
                 new String[]{date, String.valueOf(scheduleId), String.valueOf(end), String.valueOf(start)},
                 null, null, null)) {
             com.tempo.app.model.UserProfile routine = new UserProfileDao(dbHelper).getProfile();
             if (routine != null) {
+                checkRoutineBounds(routine, date, start, end);
                 for (com.tempo.app.scheduler.ScheduleGenerator.Interval block :
                         com.tempo.app.scheduler.FixedBlocks.intervals(routine.getFixedBlocks(), start)) {
                     if (start < block.end && block.start < end)
@@ -194,6 +195,28 @@ public class ScheduleDao {
             return changed;
         } finally {
             db.endTransaction();
+        }
+    }
+
+    private static void checkRoutineBounds(com.tempo.app.model.UserProfile routine, String date, long start, long end) {
+        String wake = routine.getWakeTime(), sleep = routine.getSleepTime();
+        if (wake == null || sleep == null || !date.matches("\\d{4}-\\d{2}-\\d{2}")
+                || !wake.matches("(?:[01]\\d|2[0-3]):[0-5]\\d")
+                || !sleep.matches("(?:[01]\\d|2[0-3]):[0-5]\\d")) return;
+        java.util.Calendar day = java.util.Calendar.getInstance();
+        day.set(Integer.parseInt(date.substring(0, 4)),
+                Integer.parseInt(date.substring(5, 7)) - 1,
+                Integer.parseInt(date.substring(8, 10)), 0, 0, 0);
+        day.set(java.util.Calendar.MILLISECOND, 0);
+        java.util.Calendar wakeCal = (java.util.Calendar) day.clone();
+        wakeCal.set(java.util.Calendar.HOUR_OF_DAY, Integer.parseInt(wake.substring(0, 2)));
+        wakeCal.set(java.util.Calendar.MINUTE, Integer.parseInt(wake.substring(3, 5)));
+        java.util.Calendar sleepCal = (java.util.Calendar) day.clone();
+        sleepCal.set(java.util.Calendar.HOUR_OF_DAY, Integer.parseInt(sleep.substring(0, 2)));
+        sleepCal.set(java.util.Calendar.MINUTE, Integer.parseInt(sleep.substring(3, 5)));
+        if (wakeCal.getTimeInMillis() < sleepCal.getTimeInMillis()
+                && (start < wakeCal.getTimeInMillis() || end > sleepCal.getTimeInMillis())) {
+            throw new IllegalArgumentException("This time is outside your wake-up and bedtime (" + wake + "–" + sleep + ").");
         }
     }
 

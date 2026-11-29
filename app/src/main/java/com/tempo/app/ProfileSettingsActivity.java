@@ -49,16 +49,25 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
             new androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"), uri -> {
                 if (uri == null) return;
                 new Thread(() -> {
+                    boolean failed = false;
                     String error = null;
                     try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
                         if (out == null) throw new java.io.IOException("No file");
                         out.write(com.tempo.app.export.CsvExport.build(
                                 RepositoryProvider.getDatabaseHelper().getReadableDatabase())
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    } catch (Exception e) { error = e.getMessage(); }
+                    } catch (Exception e) {
+                        failed = true;
+                        error = e.getMessage() != null && !e.getMessage().isEmpty()
+                                ? e.getMessage() : e.getClass().getSimpleName();
+                    }
+                    final boolean isError = failed;
                     final String failure = error;
-                    runOnUiThread(() -> Toast.makeText(this, failure == null ? "Exported" : "Could not export: " + failure,
-                            Toast.LENGTH_LONG).show());
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(this, !isError ? "Exported" : "Could not export: " + failure,
+                                Toast.LENGTH_LONG).show();
+                    });
                 }, "csv-export").start();
             });
 
@@ -144,6 +153,14 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         RepositoryProvider.init(this);
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (canLeave(() -> { setEnabled(false); finish(); })) {
+                    setEnabled(false);
+                    finish();
+                }
+            }
+        });
         getWindow().setStatusBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(com.tempo.app.ui.Ui.isDark() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         getWindow().setNavigationBarColor(BG);
@@ -266,8 +283,14 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
         TextView export = Ui.secondary(this, "⬇  Export CSV");
         export.setBackground(Ui.round(Ui.SKY_SOFT, dp(16)));
         export.setTextColor(Ui.SKY);
-        export.setOnClickListener(v -> exportCsv.launch("tempo-export-"
-                + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date()) + ".csv"));
+        export.setOnClickListener(v -> {
+            try {
+                exportCsv.launch("tempo-export-"
+                        + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date()) + ".csv");
+            } catch (android.content.ActivityNotFoundException e) {
+                Toast.makeText(this, "No file picker available to export CSV", Toast.LENGTH_LONG).show();
+            }
+        });
         dataCard.addView(export);
         body.addView(dataCard);
 
@@ -312,6 +335,7 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
 
         RepositoryProvider.getUserProfileRepository().getProfile(new TaskRepository.Callback<UserProfile>() {
             @Override public void onSuccess(UserProfile value) {
+                if (isFinishing() || isDestroyed()) return;
                 profile = value;
                 if (value == null) {
                     profileState.setText("No routine saved yet. Enter your own values or apply a recommended starting point, then save to enable planning.");
@@ -325,7 +349,8 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 profileState.setText("Your saved routine · edit any value below.");
                 recommended.setVisibility(View.GONE);
                 save.setText("Save changes");
-                if (!dirty) saveBar.setVisibility(View.GONE);
+                if (dirty) return; // keep edits the user already made before the initial read finished
+                saveBar.setVisibility(View.GONE);
                 fixedBlocks = value.getFixedBlocks();
                 drawCommitments();
                 load(wake, value.getWakeTime()); load(sleep, value.getSleepTime());
@@ -336,6 +361,7 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 if (value.getDailyCapacity() > 0) capacity.set(value.getDailyCapacity(), true);
             }
             @Override public void onError(Exception error) {
+                if (isFinishing() || isDestroyed()) return;
                 Toast.makeText(ProfileSettingsActivity.this, "Could not read your profile", Toast.LENGTH_SHORT).show();
             }
         });
@@ -571,7 +597,9 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 new int[]{breakfast.value, lunch.value, dinner.value});
     }
 
-    private void save() {
+    private void save() { save(null); }
+
+    private void save(Runnable afterSave) {
         Field[] all = {wake, sleep, breakfast, lunch, dinner, start, focus, rest, capacity};
         for (Field f : all) {
             if (f.parse(f.input.getText().toString()) == null) {
@@ -607,14 +635,15 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 // The routine changed, so re-plan today before leaving.
                 AutoScheduler.replan(ProfileSettingsActivity.this, new AutoScheduler.Listener() {
                     @Override public void onScheduled(com.tempo.app.scheduler.ScheduleGenerator.Result result) {
-                        saved(firstSave, "Saved · your plan is updated"); }
+                        saved(firstSave, "Saved · your plan is updated", afterSave); }
                     @Override public void onFailed(String message) { planningFailure = message;
                         if (!isFinishing() && !isDestroyed()) new android.app.AlertDialog.Builder(ProfileSettingsActivity.this)
                                 .setTitle("Routine saved · plan unchanged").setMessage(message)
-                                .setCancelable(false).setPositiveButton("OK", (d,w) -> saved(firstSave, "Routine saved")).show(); }
+                                .setCancelable(false).setPositiveButton("OK", (d,w) -> saved(firstSave, "Routine saved", afterSave)).show(); }
                 });
             }
             @Override public void onError(Exception error) {
+                if (isFinishing() || isDestroyed()) return;
                 save.setEnabled(true);
                 save.setText("Save");
                 Toast.makeText(ProfileSettingsActivity.this, "Could not save: " + error.getMessage(), Toast.LENGTH_LONG).show();
@@ -645,17 +674,21 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
         save.setEnabled(false);
         java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
         worker.execute(() -> {
+            boolean failed = false;
             String error = null;
             try {
                 if(internship) InternDemoData.seed(RepositoryProvider.getDatabaseHelper(),System.currentTimeMillis());
                 else SampleData.seed();
             } catch (Exception e) {
-                error = e.getMessage();
+                failed = true;
+                error = e.getMessage() != null && !e.getMessage().isEmpty()
+                        ? e.getMessage() : e.getClass().getSimpleName();
             } finally { worker.shutdown(); }
+            boolean isError = failed;
             String failure = error;
             runOnUiThread(() -> {
-                if (isFinishing()) return;
-                if (failure != null) {
+                if (isFinishing() || isDestroyed()) return;
+                if (isError) {
                     save.setEnabled(true);
                     Toast.makeText(this, failure, Toast.LENGTH_LONG).show();
                     return;
@@ -671,14 +704,19 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
     }
 
     /** First save (from the Get started guide) returns to Home; later saves stay on this tab. */
-    private void saved(boolean firstSave, String message) {
-        if (firstSave) { done(message); return; }
+    private void saved(boolean firstSave, String message, Runnable afterSave) {
         if (isFinishing() || isDestroyed()) return;
         dirty = false;
         save.setEnabled(true);
         save.setText("Save changes");
         saveBar.setVisibility(View.GONE);
         profileState.setText("Your saved routine · edit any value below.");
+        if (afterSave != null) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            afterSave.run();
+            return;
+        }
+        if (firstSave) { done(message); return; }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
@@ -695,13 +733,8 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
                 .setMessage("Your routine changes are not saved yet.")
                 .setNegativeButton("Keep editing", null)
                 .setNeutralButton("Discard", (d, w) -> { dirty = false; leave.run(); })
-                .setPositiveButton("Save", (d, w) -> save()).show();
+                .setPositiveButton("Save", (d, w) -> save(leave)).show();
         return false;
-    }
-
-    @SuppressWarnings("deprecation")
-    @Override public void onBackPressed() {
-        if (canLeave(this::finish)) super.onBackPressed();
     }
 
     private View moreRow(String glyph, String title, String subtitle, int surface, int accent, Runnable open) {
@@ -725,7 +758,7 @@ public class ProfileSettingsActivity extends AppCompatActivity implements com.te
     }
 
     private void done(String message) {
-        if (isFinishing()) return;
+        if (isFinishing() || isDestroyed()) return;
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
         android.content.Intent result = new android.content.Intent();
         if (planningFailure != null) result.putExtra("planningFailure", planningFailure);

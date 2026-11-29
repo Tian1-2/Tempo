@@ -310,7 +310,7 @@ public class SchedulePreviewActivity extends AppCompatActivity {
         List<ScheduleDisplayBlocks.Block> blocks = ScheduleDisplayBlocks.group(sessions,
                 busy, focusBreakMinutes);
         addTimeline(blocks, byId, fixed, history);
-        if (sessions.isEmpty() && fixed.isEmpty() && history.isEmpty()) {
+        if (!past && sessions.isEmpty() && fixed.isEmpty() && history.isEmpty()) {
             spacerIn(timelineBody, 14);
             TextView add = detailAction(tasks.isEmpty() ? "No tasks yet · Add your first task" : "Nothing planned · Add a task", MINT);
             add.setOnClickListener(v -> addTaskForSelectedDay());
@@ -441,7 +441,7 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             if (task == null || end <= start) continue;
             String duration = block.taskMinutes + " min task";
             if (includeBreaks && block.breakMinutes > 0) duration += " + " + block.breakMinutes + " min break";
-            String description = task.getTitle() + "\n" + clock(block.startMillis) + "–" + clock(block.endMillis)
+            String description = task.getTitle() + "\n" + clock(block.startMillis) + "–" + clockEnd(block.endMillis)
                     + "  ·  " + duration;
             TextView event = label(description, 13, INK, true);
             event.setGravity(Gravity.TOP | Gravity.START);
@@ -495,7 +495,7 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             int start = timelineMinute(past.getStartTime()), end = timelineMinute(past.getEndTime());
             if (end <= start) continue;
             String description = byId.get(past.getTaskId()).getTitle() + "\nPast plan · "
-                    + clock(past.getStartTime()) + "–" + clock(past.getEndTime());
+                    + clock(past.getStartTime()) + "–" + clockEnd(past.getEndTime());
             TextView card = label(description, 13, MUTED, true);
             card.setGravity(Gravity.TOP | Gravity.START);
             card.setPadding(dp(12), dp(8), dp(8), dp(8));
@@ -669,7 +669,7 @@ public class SchedulePreviewActivity extends AppCompatActivity {
         spacerIn(body, 8);
         body.addView(label(task.getTitle(), 22, INK, true));
         spacerIn(body, 8);
-        body.addView(label(clock(block.startMillis) + "—" + clock(block.endMillis)
+        body.addView(label(clock(block.startMillis) + "—" + clockEnd(block.endMillis)
                 + "  ·  " + block.taskMinutes + " min planned"
                 + (block.breakMinutes > 0 ? " + " + block.breakMinutes + " min break" : ""), 14, MUTED, false));
         spacerIn(body, 18);
@@ -687,7 +687,9 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             spacerIn(body, 10); body.addView(label(task.getDescription(), 13, MUTED, false));
         }
         spacerIn(body, 20);
-        body.addView(label("Time slots · tap to adjust", 14, INK, true));
+        boolean pastDay = selectedDayMillis < startOfDay(System.currentTimeMillis());
+        boolean taskEditable = !pastDay && !"COMPLETED".equals(task.getStatus());
+        body.addView(label(taskEditable ? "Time slots · tap to adjust" : "Time slots", 14, INK, true));
         spacerIn(body, 9);
         ScrollView detailScroll = new ScrollView(this);
         detailScroll.addView(body);
@@ -696,9 +698,17 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             if ("CANCELLED".equals(item.getStatus()) || ScheduleItem.PAST_PLAN.equals(item.getStatus())
                     || item.getTaskId() != task.getTaskId() || item.getStartTime() < block.startMillis
                     || item.getEndTime() > block.endMillis) continue;
-            TextView edit = detailAction(clock(item.getStartTime()) + "—" + clock(item.getEndTime())
-                    + (item.isManuallyEdited() ? "  adjusted  ›" : "  suggested  ›"), BG);
-            edit.setOnClickListener(v -> { detail.dismiss(); editSessionTimeTyped(task, item); });
+            boolean slotEditable = taskEditable && "PLANNED".equals(item.getStatus());
+            String tag = "COMPLETED".equals(item.getStatus()) ? "  completed"
+                    : item.isManuallyEdited() ? "  adjusted" : "  suggested";
+            TextView edit = detailAction(clock(item.getStartTime()) + "—" + clockEnd(item.getEndTime())
+                    + tag + (slotEditable ? "  ›" : ""), BG);
+            if (slotEditable) {
+                edit.setOnClickListener(v -> { detail.dismiss(); editSessionTimeTyped(task, item); });
+            } else {
+                edit.setEnabled(false);
+                edit.setAlpha(0.72f);
+            }
             body.addView(edit); spacerIn(body, 8);
         }
         spacerIn(body, 9);
@@ -757,14 +767,28 @@ public class SchedulePreviewActivity extends AppCompatActivity {
     private TaskRepository.Callback<Integer> afterTaskChange() {
         return new TaskRepository.Callback<Integer>() {
             public void onSuccess(Integer rows) {
+                if (isFinishing() || isDestroyed()) return;
                 loadData();
                 AutoScheduler.replan(SchedulePreviewActivity.this, new AutoScheduler.Listener() {
-                    public void onScheduled(ScheduleGenerator.Result result) { planError = null; loadData(); }
-                    public void onFailed(String error) { planError = error; loadData(); }
+                    public void onScheduled(ScheduleGenerator.Result result) {
+                        if (isFinishing() || isDestroyed()) return;
+                        planError = null; loadData();
+                    }
+                    public void onFailed(String error) {
+                        if (isFinishing() || isDestroyed()) return;
+                        planError = isSilentPlanError(error) ? null : error; loadData();
+                    }
                 });
             }
-            public void onError(Exception error) { showEditError(error.getMessage()); }
+            public void onError(Exception error) {
+                if (isFinishing() || isDestroyed()) return;
+                showEditError(error.getMessage());
+            }
         };
+    }
+
+    private static boolean isSilentPlanError(String error) {
+        return AutoScheduler.NO_PROFILE.equals(error) || AutoScheduler.TIMER_ACTIVE.equals(error);
     }
 
     private String categoryName(String category) {
@@ -796,7 +820,7 @@ public class SchedulePreviewActivity extends AppCompatActivity {
         body.addView(label("Scroll to choose a time. Saving locks this slot so re-planning keeps it.", 13, MUTED, false));
         spacerIn(body, 18);
         EditText startField = timeInput("Start HH:mm", clock(item.getStartTime()));
-        EditText endField = timeInput("End HH:mm", clock(item.getEndTime()));
+        EditText endField = timeInput("End HH:mm", clockEnd(item.getEndTime()));
         body.addView(label("Start", 12, MUTED, false));
         spacerIn(body, 6);
         body.addView(startField, new LinearLayout.LayoutParams(-1, dp(50)));
@@ -844,8 +868,14 @@ public class SchedulePreviewActivity extends AppCompatActivity {
                         if (isFinishing() || isDestroyed()) return;
                         editor.dismiss();
                         AutoScheduler.replan(SchedulePreviewActivity.this, new AutoScheduler.Listener() {
-                            @Override public void onScheduled(ScheduleGenerator.Result result) { planError = null; loadData(); }
-                            @Override public void onFailed(String error) { planError = error; loadData(); }
+                            @Override public void onScheduled(ScheduleGenerator.Result result) {
+                                if (isFinishing() || isDestroyed()) return;
+                                planError = null; loadData();
+                            }
+                            @Override public void onFailed(String error) {
+                                if (isFinishing() || isDestroyed()) return;
+                                planError = isSilentPlanError(error) ? null : error; loadData();
+                            }
                         });
                     }
                     @Override public void onError(Exception error) {
@@ -919,5 +949,6 @@ public class SchedulePreviewActivity extends AppCompatActivity {
     private void spacer(int height) { spacerIn(content, height); }
     private void spacerIn(LinearLayout parent, int height) { View v = new View(this); parent.addView(v, new LinearLayout.LayoutParams(1, dp(height))); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private String clock(long millis) { return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(millis)); }
+    private String clock(long millis) { return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(millis)); }
+    private String clockEnd(long millis) { return millis >= atDayTime(24, 0) ? "24:00" : clock(millis); }
 }

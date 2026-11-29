@@ -45,6 +45,7 @@ public final class SQLiteDatabase implements AutoCloseable {
     public int delete(String table,String where,String[] values){return Integer.parseInt(send("e","DELETE FROM "+table+(where==null?"":" WHERE "+where),args(values))[1]);}
     public void execSQL(String sql){send("e",sql,Collections.emptyList());}
     public void setForeignKeyConstraintsEnabled(boolean enabled){execSQL("PRAGMA foreign_keys="+(enabled?"ON":"OFF"));}
+    public boolean enableWriteAheadLogging(){return true;}
     public void beginTransaction(){
         if (committed.isEmpty()) { execSQL("BEGIN"); rollback=false; }
         committed.push(false);

@@ -73,6 +73,11 @@ public final class AutoScheduler {
         final Context appContext = context.getApplicationContext();
         EXECUTOR.execute(() -> {
             try {
+                if (FocusSessionState.isRunning(appContext.getSharedPreferences(TIMER_PREFS, Context.MODE_PRIVATE))) {
+                    post(listener, null, TIMER_ACTIVE);
+                    return;
+                }
+                RepositoryProvider.init(appContext);
                 UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
                 if (profile == null) {
                     post(listener, null, NO_PROFILE);
@@ -83,6 +88,7 @@ public final class AutoScheduler {
                     GenerationPreflight.check(profile, pending);
                 } catch (GenerationPreflight.Problem problem) {
                     if (problem.action == GenerationPreflight.Action.ADD_TASK) {
+                        com.tempo.app.reminders.Reminders.refresh(appContext);
                         post(listener, null, null); // nothing pending: nothing to plan
                     } else {
                         post(listener, null, problem.getMessage());

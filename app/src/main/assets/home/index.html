@@ -368,7 +368,7 @@
   }
 
   function bar(label, pct) {
-    if (pct == null) return label === "Estimates" ? '<div class="r"><span>Estimates</span><span>Not enough data</span></div>' : "";
+    if (pct == null) return label === "Your estimates" ? '<div class="r"><span>Your estimates</span><span>Not enough data</span></div>' : "";
     return '<div class="r"><span>' + label + '</span><div class="track"><div class="fill" data-w="' + pct + '"></div></div><span class="v">' + pct + '%</span></div>';
   }
 

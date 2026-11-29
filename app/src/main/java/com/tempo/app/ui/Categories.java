@@ -27,7 +27,7 @@ public final class Categories {
     }
 
     /** Re-reads the table. Small; safe on startup, otherwise call off the UI thread. */
-    public static void reload(AppDatabaseHelper helper) {
+    public static synchronized void reload(AppDatabaseHelper helper) {
         try {
             List<Category> loaded = new CategoryDao(helper).getAll();
             if (!loaded.isEmpty()) cache = Collections.unmodifiableList(loaded);

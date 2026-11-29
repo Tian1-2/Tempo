@@ -249,6 +249,44 @@ public final class IntegratedReleaseCheck {
         check(adjacent.equals(new UserProfileDao(helper).getProfile().getFixedBlocks()), "names and legacy times persist");
     }
 
+    private static void schedulingResilience() {
+        save(routine(120));
+        int a = task(30, 3, 0), b = task(60, 3, 0), c = task(30, 3, 0);
+        // C3: completed slot immediately before a locked slot must not collide via its trailing break.
+        ScheduleItem done = new ScheduleItem();
+        done.setTaskId(a); done.setScheduledDate(date(today));
+        done.setStartTime(today + 540*MINUTE); done.setEndTime(today + 570*MINUTE);
+        done.setManuallyEdited(false); done.setStatus("COMPLETED");
+        slots.insertScheduleItem(done);
+        learning.prepare(a, today + 240*MINUTE);
+        learning.save("overrun-a", a, 70, 3, true, null, today + 300*MINUTE);
+        int bSlot = slot(b, today + 570*MINUTE, 60, true);
+        // C4: usedToday=70 leaves 50 min capacity, yet b's 60-min lock <= 120 dailyCapacity must succeed.
+        ScheduleGenerator.Result res = plan();
+        check(res.unscheduledTasks.isEmpty(), "adjacent break and daily overrun do not crash 7-day planning");
+        boolean cOnToday = false;
+        for (ScheduleItem item : slots.getScheduleByDate(date(today))) {
+            if (item.getTaskId() == c && "PLANNED".equals(item.getStatus())) cOnToday = true;
+        }
+        check(!cOnToday, "no extra automatic work scheduled today once overrun + lock fill capacity");
+        // C5: manual edit outside wake/sleep bounds is rejected.
+        try {
+            slots.updatePlannedTime(bSlot, date(today), today + 360*MINUTE, today + 420*MINUTE);
+            throw new AssertionError("expected wake/sleep bounds error");
+        } catch (IllegalArgumentException e) {
+            check(e.getMessage().contains("outside"), "manual move respects wake/sleep bounds");
+        }
+        // PAST_PLAN slot must not block manual edits.
+        ScheduleItem past = new ScheduleItem();
+        past.setTaskId(a); past.setScheduledDate(date(today));
+        past.setStartTime(today + 780*MINUTE); past.setEndTime(today + 840*MINUTE);
+        past.setManuallyEdited(false); past.setStatus(ScheduleItem.PAST_PLAN);
+        slots.insertScheduleItem(past);
+        check(slots.updatePlannedTime(bSlot, date(today), today + 780*MINUTE, today + 840*MINUTE) == 1,
+                "manual move can occupy PAST_PLAN time");
+        tasks.deleteTask(a); tasks.deleteTask(b); tasks.deleteTask(c);
+    }
+
     private static void upgrade(int version) throws Exception {
         try(SQLiteDatabase db=new SQLiteDatabase()) {
             db.setForeignKeyConstraintsEnabled(true);
@@ -271,7 +309,7 @@ public final class IntegratedReleaseCheck {
         RepositoryProvider.init(new Context());
         helper=RepositoryProvider.getDatabaseHelper();tasks=new TaskDao(helper);slots=new ScheduleDao(helper);learning=new LearningStore(helper);
         Calendar c=Calendar.getInstance();c.set(Calendar.HOUR_OF_DAY,0);c.set(Calendar.MINUTE,0);c.set(Calendar.SECOND,0);c.set(Calendar.MILLISECOND,0);today=c.getTimeInMillis();
-        try {remaining();conflict();deadlineAndFixed();archiveAndHistory();dailyReview();finishEarlyAndArchive();adjustLockedBudget();namedCommitments();upgrade(2);upgrade(3);}
+        try {remaining();conflict();deadlineAndFixed();archiveAndHistory();dailyReview();finishEarlyAndArchive();adjustLockedBudget();namedCommitments();schedulingResilience();upgrade(2);upgrade(3);}
         finally {helper.close();}
         System.out.println("PASS: "+checks+" release integration assertions using the production seven-day service and SQLite.");
     }

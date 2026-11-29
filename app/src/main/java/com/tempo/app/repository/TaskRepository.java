@@ -10,12 +10,11 @@ import com.tempo.app.model.TaskFeedback;
 
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class TaskRepository {
 
     // Background executor: every database call runs here
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor;
     // Main-thread handler: delivers results back to the UI thread
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -23,8 +22,13 @@ public class TaskRepository {
     private final TaskFeedbackDao feedbackDao;
 
     public TaskRepository(TaskDao taskDao, TaskFeedbackDao feedbackDao) {
+        this(taskDao, feedbackDao, RepositoryProvider.getExecutor());
+    }
+
+    public TaskRepository(TaskDao taskDao, TaskFeedbackDao feedbackDao, ExecutorService executor) {
         this.taskDao = taskDao;
         this.feedbackDao = feedbackDao;
+        this.executor = executor;
     }
 
     // ==================== Callback ====================

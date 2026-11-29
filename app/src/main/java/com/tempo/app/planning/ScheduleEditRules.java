@@ -8,7 +8,8 @@ public final class ScheduleEditRules {
     private ScheduleEditRules() { }
 
     private static boolean isOtherActive(ScheduleItem other, ScheduleItem edited) {
-        return !"CANCELLED".equals(other.getStatus()) && other != edited
+        return !"CANCELLED".equals(other.getStatus()) && !ScheduleItem.PAST_PLAN.equals(other.getStatus())
+                && other != edited
                 && !(edited.getScheduleId() > 0 && other.getScheduleId() == edited.getScheduleId());
     }
 

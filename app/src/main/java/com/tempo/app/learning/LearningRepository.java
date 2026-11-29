@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import com.tempo.app.database.AppDatabaseHelper;
+import com.tempo.app.repository.RepositoryProvider;
 import com.tempo.app.repository.TaskRepository;
 import com.tempo.app.model.Task;
 import com.tempo.app.database.TaskDao;
@@ -21,10 +22,12 @@ public final class LearningRepository {
     private interface Work<T> { T run(LearningStore store); }
     private <T> void run(Work<T> work, TaskRepository.Callback<T> callback) {
         WORKER.execute(() -> {
-            try (AppDatabaseHelper helper = new AppDatabaseHelper(context)) {
+            try {
+                RepositoryProvider.init(context);
+                AppDatabaseHelper helper = RepositoryProvider.getDatabaseHelper();
                 T result = work.run(new LearningStore(helper));
-                main.post(() -> { if (!closed) callback.onSuccess(result); });
-            } catch (Exception e) { main.post(() -> { if (!closed) callback.onError(e); }); }
+                main.post(() -> { if (!closed && callback != null) callback.onSuccess(result); });
+            } catch (Exception e) { main.post(() -> { if (!closed && callback != null) callback.onError(e); }); }
         });
     }
     public void prepare(int taskId, TaskRepository.Callback<LearningStore.Prepared> callback) {

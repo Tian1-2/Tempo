@@ -211,11 +211,12 @@ public class HomeActivity extends AppCompatActivity {
             try {
                 result = buildJson(now, greet).toString();
             } catch (Exception e) {
+                android.util.Log.w("HomeActivity", "Failed to load home data", e);
                 result = null;
             }
             String data = result;
             main.post(() -> {
-                if (isFinishing() || data == null) return;
+                if (isFinishing() || isDestroyed() || data == null) return;
                 json = data;
                 // The review has now reached the page: don't pop it up again today.
                 if (greet) markGreeted(now);
@@ -226,6 +227,9 @@ public class HomeActivity extends AppCompatActivity {
 
     /** Runs on the loader thread. */
     private JSONObject buildJson(long now, boolean greet) throws JSONException {
+        RepositoryProvider.init(getApplicationContext());
+        AppDatabaseHelper helper = RepositoryProvider.getDatabaseHelper();
+        com.tempo.app.ui.Categories.reload(helper);
         UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
         List<Task> tasks = RepositoryProvider.getTaskRepository().getTasksWithHistorySync();
         List<TaskFeedback> feedback = RepositoryProvider.getTaskRepository().getAllFeedbackSync();
@@ -235,10 +239,7 @@ public class HomeActivity extends AppCompatActivity {
         List<ScheduleItem> todaySlots = RepositoryProvider.getScheduleRepository().getScheduleByDateSync(dateKey(todayStart));
         List<ScheduleItem> yesterdaySlots = RepositoryProvider.getScheduleRepository().getScheduleByDateSync(dateKey(yesterdayStart));
         DailyReview today = DailyReview.compute(todayStart, tomorrowStart, todaySlots, tasks, feedback);
-        Map<Integer, Integer> originalEstimates;
-        try (AppDatabaseHelper helper = new AppDatabaseHelper(this)) {
-            originalEstimates = new LearningStore(helper).reviewEstimates(now);
-        }
+        Map<Integer, Integer> originalEstimates = new LearningStore(helper).reviewEstimates(now);
         DailyReview yesterday = DailyReview.compute(yesterdayStart, todayStart, yesterdaySlots, tasks, feedback,
                 originalEstimates);
         List<Row> rows = buildRows(todaySlots, tasks, now);

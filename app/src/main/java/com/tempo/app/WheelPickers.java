@@ -18,12 +18,17 @@ public final class WheelPickers {
 
     public static void pickTime(Activity activity, EditText target, boolean allowEndOfDay) {
         Calendar selected = Calendar.getInstance();
+        int initialHour = selected.get(Calendar.HOUR_OF_DAY);
+        int initialMinute = selected.get(Calendar.MINUTE);
         String value = target.getText().toString().trim();
-        if (value.matches("(?:[01]\\d|2[0-3]):[0-5]\\d")) {
-            selected.set(Calendar.HOUR_OF_DAY, Integer.parseInt(value.substring(0, 2)));
-            selected.set(Calendar.MINUTE, Integer.parseInt(value.substring(3)));
+        if (allowEndOfDay && "24:00".equals(value)) {
+            initialHour = 24;
+            initialMinute = 0;
+        } else if (value.matches("(?:[01]\\d|2[0-3]):[0-5]\\d")) {
+            initialHour = Integer.parseInt(value.substring(0, 2));
+            initialMinute = Integer.parseInt(value.substring(3));
         }
-        showTime(activity, selected, target, false, allowEndOfDay);
+        showTime(activity, selected, initialHour, initialMinute, target, false, allowEndOfDay);
     }
 
     public static void pickDeadline(Activity activity, EditText target) {
@@ -47,22 +52,28 @@ public final class WheelPickers {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Next", (dialog, which) -> {
                     selected.set(year.getValue(), month.getValue() - 1, day.getValue());
-                    showTime(activity, selected, target, true, false);
+                    showTime(activity, selected, selected.get(Calendar.HOUR_OF_DAY),
+                            selected.get(Calendar.MINUTE), target, true, false);
                 }).show();
     }
 
-    private static void showTime(Activity activity, Calendar selected, EditText target,
-                                 boolean deadline, boolean allowEndOfDay) {
+    private static void showTime(Activity activity, Calendar selected, int initialHour, int initialMinute,
+                                 EditText target, boolean deadline, boolean allowEndOfDay) {
         LinearLayout wheels = row(activity);
-        NumberPicker hour = wheel(activity, selected.get(Calendar.HOUR_OF_DAY), 0,
-                allowEndOfDay ? 24 : 23);
-        NumberPicker minute = wheel(activity, selected.get(Calendar.MINUTE), 0, 59);
+        int maxHour = allowEndOfDay ? 24 : 23;
+        int clampedHour = Math.max(0, Math.min(maxHour, initialHour));
+        int clampedMinute = clampedHour == 24 ? 0 : Math.max(0, Math.min(59, initialMinute));
+        NumberPicker hour = wheel(activity, clampedHour, 0, maxHour);
+        NumberPicker minute = wheel(activity, clampedMinute, 0, 59);
         hour.setFormatter(value -> String.format(Locale.US, "%02d", value));
         minute.setFormatter(value -> String.format(Locale.US, "%02d", value));
-        if (allowEndOfDay) hour.setOnValueChangedListener((picker, oldValue, newValue) -> {
-            if (newValue == 24) minute.setValue(0);
-            minute.setEnabled(newValue != 24);
-        });
+        if (allowEndOfDay) {
+            minute.setEnabled(clampedHour != 24);
+            hour.setOnValueChangedListener((picker, oldValue, newValue) -> {
+                if (newValue == 24) minute.setValue(0);
+                minute.setEnabled(newValue != 24);
+            });
+        }
         wheels.addView(hour, weight()); wheels.addView(minute, weight());
         new AlertDialog.Builder(activity).setTitle(deadline ? "Choose deadline time" : "Choose time")
                 .setView(wheels).setNegativeButton("Cancel", null)

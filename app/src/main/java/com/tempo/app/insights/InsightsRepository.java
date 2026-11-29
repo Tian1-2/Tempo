@@ -8,6 +8,7 @@ import android.os.Looper;
 import com.tempo.app.database.AppDatabaseHelper;
 import com.tempo.app.database.TaskDao;
 import com.tempo.app.database.TaskFeedbackDao;
+import com.tempo.app.repository.RepositoryProvider;
 
 import java.util.TimeZone;
 import com.tempo.app.learning.LearningStore;
@@ -32,17 +33,21 @@ public final class InsightsRepository {
     public void load(Callback callback) {
         if (closed) return;
         executor.execute(() -> {
-            try (AppDatabaseHelper helper = new AppDatabaseHelper(context)) {
+            try {
+                RepositoryProvider.init(context);
+                AppDatabaseHelper helper = RepositoryProvider.getDatabaseHelper();
+                com.tempo.app.ui.Categories.reload(helper);
                 SQLiteDatabase db = helper.getReadableDatabase();
                 InsightsStats stats;
                 LearningSummary learning;
+                long now = System.currentTimeMillis();
                 // A consistent snapshot of both tables. No records are inserted or updated.
                 db.beginTransactionNonExclusive();
                 try {
                     stats = InsightsStats.calculate(new TaskDao(helper).getTasksWithHistory(),
                             new TaskFeedbackDao(helper).getAllFeedback(),
-                            System.currentTimeMillis(), TimeZone.getDefault());
-                    learning = new LearningStore(helper).summary(System.currentTimeMillis());
+                            now, TimeZone.getDefault());
+                    learning = new LearningStore(helper).summary(now);
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
                 main.post(() -> { if (!closed) callback.onLoaded(stats, learning); });

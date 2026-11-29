@@ -14,6 +14,7 @@ import com.tempo.app.ui.Ui;
 public class TempoApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
+        com.tempo.app.repository.RepositoryProvider.init(this);
         Ui.applyTheme(this);
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             @Override public void onActivityPreCreated(Activity activity, Bundle state) { Ui.applyTheme(activity); }
