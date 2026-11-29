@@ -206,6 +206,8 @@ public final class ScheduleService {
         android.database.sqlite.SQLiteDatabase db = RepositoryProvider.getDatabaseHelper().getWritableDatabase();
         db.beginTransaction();
         try {
+            // The data this plan is made from (P1-08); later changes raise the revision again.
+            long revision = ScheduleState.read(db).revision;
             releaseConflictingLocks(dates, provider, now);
             LearningStore learning = new LearningStore(RepositoryProvider.getDatabaseHelper());
             learning.refreshPredictions(now);
@@ -227,6 +229,7 @@ public final class ScheduleService {
                 }
             }
             ScheduleGenerator.Result combined = ScheduleGenerator.Result.combine(results);
+            ScheduleState.markPlanned(db, revision, now);
             db.setTransactionSuccessful();
             return combined;
         } finally { db.endTransaction(); }

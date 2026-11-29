@@ -15,6 +15,8 @@ public class TempoApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
         com.tempo.app.repository.RepositoryProvider.init(this);
+        // After a restart: finish a plan that a crash, a failure or a running timer postponed (P1-08).
+        com.tempo.app.scheduler.AutoScheduler.ensureFresh(this);
         Ui.applyTheme(this);
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             @Override public void onActivityPreCreated(Activity activity, Bundle state) { Ui.applyTheme(activity); }

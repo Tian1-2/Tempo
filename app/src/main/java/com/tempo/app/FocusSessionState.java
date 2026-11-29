@@ -10,6 +10,10 @@ public final class FocusSessionState {
 
     private FocusSessionState() { }
 
+    public static boolean isRunning(android.content.Context context) {
+        return isRunning(context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE));
+    }
+
     public static boolean isRunning(SharedPreferences prefs) {
         return prefs.getInt("taskId", Integer.MIN_VALUE) != Integer.MIN_VALUE
                 && prefs.getLong("started", 0) > 0;

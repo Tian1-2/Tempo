@@ -133,6 +133,8 @@ public class HomeActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         load();
+        // A change whose plan failed or was postponed is planned again (P1-08).
+        com.tempo.app.scheduler.AutoScheduler.ensureFresh(this);
     }
 
     @Override protected void onDestroy() {

@@ -105,6 +105,18 @@ public class ScheduleRepository {
         scheduleDao.replaceGeneratedForDate(date, items, preserveBefore);
     }
 
+    /** Whether the saved plan is stale (P1-08), read on the database thread. */
+    public void getPlanState(TaskRepository.Callback<com.tempo.app.scheduler.ScheduleState.Snapshot> callback) {
+        executor.execute(() -> {
+            try {
+                com.tempo.app.scheduler.ScheduleState.Snapshot state = scheduleDao.planState();
+                mainHandler.post(() -> callback.onSuccess(state));
+            } catch (Exception e) {
+                mainHandler.post(() -> callback.onError(e));
+            }
+        });
+    }
+
     public void updatePlannedTime(int scheduleId, String date, long start, long end, TaskRepository.Callback<Integer> callback) {
         updatePlannedTime(scheduleId, date, start, end, null, callback);
     }

@@ -69,6 +69,10 @@ public class ScheduleDao {
         replaceGenerated(date, items, "scheduled_date = ? AND is_manually_edited = 0 AND status = ? AND start_time >= ?", preserveBefore);
     }
 
+    public com.tempo.app.scheduler.ScheduleState.Snapshot planState() {
+        return com.tempo.app.scheduler.ScheduleState.read(dbHelper.getReadableDatabase());
+    }
+
     /** Light refresh: keeps automatic slots from {@code keepFrom} on, retires earlier ones, inserts {@code items}. */
     public void replaceMissedGeneratedForDate(String date, List<ScheduleItem> items, long keepFrom) {
         replaceMissedGeneratedForDate(date, items, keepFrom, Math.floorDiv(System.currentTimeMillis() + 59_999L, 60_000L) * 60_000L);

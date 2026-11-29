@@ -26,8 +26,6 @@ public final class AutoScheduler {
     private static final String TAG = "AutoScheduler";
     public static final String NO_PROFILE = "Save your daily routine in Profile first to enable auto-scheduling.";
     public static final String TIMER_ACTIVE = "A focus timer is actively counting. Pause it to plan another task, or finish the session.";
-    /** Same key the focus timer (and D's generate entry) uses to mark an active session. */
-    private static final String TIMER_PREFS = "tempo_focus_timer";
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -65,57 +63,108 @@ public final class AutoScheduler {
     }
 
     private static void run(Context context, Listener listener, boolean keepUpcoming) {
-        if (FocusSessionState.isRunning(context.getSharedPreferences(TIMER_PREFS, Context.MODE_PRIVATE))) {
+        if (FocusSessionState.isRunning(context)) {
             post(listener, null, TIMER_ACTIVE);
             return;
         }
-        String date = today();
+        final Context appContext = context.getApplicationContext();
+        EXECUTOR.execute(() -> planNow(appContext, listener, keepUpcoming));
+    }
+
+    /**
+     * Re-plans in the background when the saved plan is stale (P1-08): after a change whose plan
+     * failed, was blocked by a running timer, or never ran because the app was closed. Called on app
+     * start and when Home or the schedule opens. A plan that failed for the current data is not
+     * retried again within {@link ScheduleState#RETRY_COOLDOWN_MILLIS} unless the data changes.
+     */
+    public static void ensureFresh(Context context) {
         final Context appContext = context.getApplicationContext();
         EXECUTOR.execute(() -> {
             try {
-                if (FocusSessionState.isRunning(appContext.getSharedPreferences(TIMER_PREFS, Context.MODE_PRIVATE))) {
-                    post(listener, null, TIMER_ACTIVE);
-                    return;
-                }
                 RepositoryProvider.init(appContext);
-                UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
-                if (profile == null) {
-                    post(listener, null, NO_PROFILE);
-                    return;
-                }
-                List<Task> pending = RepositoryProvider.getTaskRepository().getPendingTasksSync();
-                try {
-                    GenerationPreflight.check(profile, pending);
-                } catch (GenerationPreflight.Problem problem) {
-                    if (problem.action == GenerationPreflight.Action.ADD_TASK) {
-                        com.tempo.app.reminders.Reminders.refresh(appContext);
-                        post(listener, null, null); // nothing pending: nothing to plan
-                    } else {
-                        post(listener, null, problem.getMessage());
-                    }
-                    return;
-                }
-                ScheduleGenerator.Result result;
-                if (keepUpcoming) {
+                ScheduleState.Snapshot state = ScheduleState.read(
+                        RepositoryProvider.getDatabaseHelper().getReadableDatabase());
+                if (!state.shouldRetry(System.currentTimeMillis())) return;
+                planNow(appContext, null, false);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Could not check whether the plan is up to date", error);
+            }
+        });
+    }
+
+    /** The saved plan predates a change (read off the UI thread). */
+    public static ScheduleState.Snapshot stateSync() {
+        return ScheduleState.read(RepositoryProvider.getDatabaseHelper().getReadableDatabase());
+    }
+
+    /** Runs on {@link #EXECUTOR}, so plans never overlap. */
+    private static void planNow(Context appContext, Listener listener, boolean keepUpcoming) {
+        String date = today();
+        try {
+            // A timer may have started while this request waited behind another one. The plan stays
+            // marked stale and is retried once the session ends.
+            if (FocusSessionState.isRunning(appContext)) {
+                post(listener, null, TIMER_ACTIVE);
+                return;
+            }
+            RepositoryProvider.init(appContext);
+            android.database.sqlite.SQLiteDatabase db = RepositoryProvider.getDatabaseHelper().getWritableDatabase();
+            // Data changed since the last plan: kept slots may be wrong, so plan everything again.
+            if (keepUpcoming && ScheduleState.read(db).dirty()) keepUpcoming = false;
+            UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
+            if (profile == null) {
+                post(listener, null, NO_PROFILE);
+                return;
+            }
+            List<Task> pending = RepositoryProvider.getTaskRepository().getPendingTasksSync();
+            try {
+                GenerationPreflight.check(profile, pending);
+            } catch (GenerationPreflight.Problem problem) {
+                if (problem.action == GenerationPreflight.Action.ADD_TASK) {
+                    // Nothing pending: there is nothing to plan, so the current data is planned.
+                    db.beginTransaction();
                     try {
-                        result = new ScheduleService().generateRange(ScheduleService.HORIZON_DAYS,
-                                new DefaultScheduleConstraints(), true);
-                    } catch (IllegalArgumentException stale) {
-                        Log.i(TAG, "Kept slots no longer fit; re-planning fully", stale);
-                        result = new ScheduleService().generateRange(ScheduleService.HORIZON_DAYS,
-                                new DefaultScheduleConstraints(), false);
-                    }
+                        ScheduleState.markPlanned(db, ScheduleState.read(db).revision, System.currentTimeMillis());
+                        db.setTransactionSuccessful();
+                    } finally { db.endTransaction(); }
+                    com.tempo.app.reminders.Reminders.refresh(appContext);
+                    post(listener, null, null);
                 } else {
+                    ScheduleState.markFailed(db, problem.getMessage(), System.currentTimeMillis());
+                    com.tempo.app.reminders.Reminders.refresh(appContext);
+                    post(listener, null, problem.getMessage());
+                }
+                return;
+            }
+            ScheduleGenerator.Result result;
+            if (keepUpcoming) {
+                try {
+                    result = new ScheduleService().generateRange(ScheduleService.HORIZON_DAYS,
+                            new DefaultScheduleConstraints(), true);
+                } catch (IllegalArgumentException stale) {
+                    Log.i(TAG, "Kept slots no longer fit; re-planning fully", stale);
                     result = new ScheduleService().generateRange(ScheduleService.HORIZON_DAYS,
                             new DefaultScheduleConstraints(), false);
                 }
-                com.tempo.app.reminders.Reminders.refresh(appContext);
-                post(listener, result, null);
-            } catch (Exception e) {
-                Log.w(TAG, "Schedule generation failed for " + date, e);
-                post(listener, null, "Auto-scheduling failed: " + e.getMessage());
+            } else {
+                result = new ScheduleService().generateRange(ScheduleService.HORIZON_DAYS,
+                        new DefaultScheduleConstraints(), false);
             }
-        });
+            com.tempo.app.reminders.Reminders.refresh(appContext);
+            post(listener, result, null);
+        } catch (Exception e) {
+            Log.w(TAG, "Schedule generation failed for " + date, e);
+            String message = "Auto-scheduling failed: " + e.getMessage();
+            try {
+                ScheduleState.markFailed(RepositoryProvider.getDatabaseHelper().getWritableDatabase(),
+                        message, System.currentTimeMillis());
+            } catch (RuntimeException recordError) {
+                Log.w(TAG, "Could not record the planning failure", recordError);
+            }
+            // Reminders now skip automatic slots of the stale plan (see Reminders).
+            com.tempo.app.reminders.Reminders.refresh(appContext);
+            post(listener, null, message);
+        }
     }
 
     /** Minutes of the task that did not fit in this result; 0 when fully scheduled. */

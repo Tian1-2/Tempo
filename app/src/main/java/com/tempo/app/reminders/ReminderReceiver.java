@@ -25,36 +25,40 @@ public class ReminderReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         if (intent == null || !Reminders.ACTION_FIRE.equals(intent.getAction())) return;
         long slotId = intent.getLongExtra(Reminders.EXTRA_SLOT, -1);
+        long expectedStart = intent.getLongExtra(Reminders.EXTRA_START, -1);
+        long expectedAt = intent.getLongExtra(Reminders.EXTRA_AT, -1);
+        int armedLead = intent.getIntExtra(Reminders.EXTRA_LEAD, -1);
         PendingResult result = goAsync();
         Context app = context.getApplicationContext();
         Reminders.EXECUTOR.execute(() -> {
-            try { post(app, slotId); Reminders.refreshSync(app); }
+            try { post(app, slotId, expectedStart, expectedAt, armedLead); Reminders.refreshSync(app); }
             finally { result.finish(); }
         });
     }
 
-    private static void post(Context c, long slotId) {
-        if (slotId < 0 || !Reminders.enabled(c)) return;
+    /** Shows the reminder only if the alarm still matches the slot as stored now (see ReminderCheck). */
+    static ReminderCheck.Decision post(Context c, long slotId, long expectedStart, long expectedAt, int armedLead) {
         RepositoryProvider.init(c);
-        int taskId; String title; long start, end; int minutes;
-        try (Cursor cur = RepositoryProvider.getDatabaseHelper().getReadableDatabase().rawQuery(
-                "SELECT t.task_id, t.title, s.start_time, s.end_time, t.predicted_duration, t.estimated_duration "
-                        + "FROM schedule_items s JOIN tasks t ON t.task_id = s.task_id "
-                        + "WHERE s.schedule_id = ? AND s.status = 'PLANNED' AND t.archived = 0 AND t.status IN ('PENDING','IN_PROGRESS')",
-                new String[]{String.valueOf(slotId)})) {
-            if (!cur.moveToFirst()) return; // plan changed since the alarm was set
-            taskId = cur.getInt(0); title = cur.getString(1); start = cur.getLong(2); end = cur.getLong(3);
-            minutes = cur.getInt(4) > 0 ? cur.getInt(4) : cur.getInt(5);
-        }
         long now = System.currentTimeMillis();
+        ReminderCheck.Slot slot = ReminderCheck.currentSlot(RepositoryProvider.getDatabaseHelper().getReadableDatabase(), slotId);
+        ReminderCheck.Decision decision = ReminderCheck.decide(Reminders.enabled(c), slot, expectedStart, expectedAt,
+                armedLead, Reminders.leadMinutes(c), slot != null && Reminders.planDirty(),
+                slot != null && Reminders.wasNotified(c, slot.id, slot.start, now), now);
+        if (decision != ReminderCheck.Decision.FIRE) {
+            // A stale, early, late or repeated alarm: nothing is shown and nothing is marked, so the
+            // slot's real reminder is still armed by refreshSync().
+            android.util.Log.i("ReminderReceiver", "Reminder for slot " + slotId + " dropped: " + decision);
+            return decision;
+        }
+        int taskId = slot.taskId; String title = slot.title; long start = slot.start, end = slot.end; int minutes = slot.minutes;
+        // Marked before the permission check: without permission the alarm must not keep re-firing.
         Reminders.markNotified(c, slotId, start, now);
-        if (start < now - 60_000L) return; // too late to be useful
         boolean timerBusy = c.getSharedPreferences(FocusSessionState.PREFS, Context.MODE_PRIVATE)
                 .getInt("taskId", Integer.MIN_VALUE) != Integer.MIN_VALUE;
-        if (!Reminders.canNotify(c)) return;
+        if (!Reminders.canNotify(c)) return decision;
         Reminders.ensureChannel(c);
         NotificationManager manager = c.getSystemService(NotificationManager.class);
-        if (manager == null) return;
+        if (manager == null) return decision;
 
         // Tapping opens the focus timer for this task (Home underneath), or the schedule if
         // another session is still open and must be finished first.
@@ -83,5 +87,6 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setAutoCancel(true)
                 .setWhen(start).setShowWhen(true);
         manager.notify("task-reminder", (int) slotId, builder.build());
+        return decision;
     }
 }

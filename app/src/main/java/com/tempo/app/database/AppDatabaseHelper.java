@@ -16,7 +16,8 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
      * and integration (V4 tasks.archived + user_profile.fixed_blocks). Upgrades therefore check the
      * actual schema instead of trusting the version number.
      */
-    private static final int DATABASE_VERSION = 8; // V7: indexes; V8: fixed_commitments table
+    // V7: indexes; V8: fixed_commitments table; V9: schedule_state (stale-plan revision + triggers)
+    private static final int DATABASE_VERSION = 9;
 
     public AppDatabaseHelper(Context context) {
         super(context, DATABASE_NAME, null, DATABASE_VERSION);
@@ -100,6 +101,7 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
         CategoryDao.createTable(db);
         FixedCommitmentDao.createTable(db);
         createIndexes(db);
+        com.tempo.app.scheduler.ScheduleState.createTable(db);
     }
 
     @Override
@@ -121,6 +123,9 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
         moveFixedEventsToProfile(db);
         FixedCommitmentDao.moveFromProfile(db); // V8: profile text → fixed_commitments rows
         createIndexes(db);
+        // V9: created after every table it watches exists; idempotent, starts dirty so the first
+        // launch after the upgrade plans once.
+        com.tempo.app.scheduler.ScheduleState.createTable(db);
     }
 
     /** V7: the schedule, Home and Insights look rows up by date, task and time; avoid full scans. */

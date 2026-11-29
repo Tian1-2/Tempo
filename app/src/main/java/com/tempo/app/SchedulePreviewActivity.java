@@ -61,6 +61,8 @@ public class SchedulePreviewActivity extends AppCompatActivity {
     private boolean includeBreaks = true;
     private long selectedDayMillis;
     private String planError;
+    /** Shown while the saved plan predates a change (P1-08). */
+    private String staleNote;
     private com.tempo.app.model.UserProfile routine;
     private int focusBreakMinutes = 15;
     private LinearLayout content;
@@ -150,6 +152,7 @@ public class SchedulePreviewActivity extends AppCompatActivity {
                         schedule.clear(); schedule.addAll(rows);
                         if (pendingJumpDay == requestedDay) { jumpToTime = true; pendingJumpDay = Long.MIN_VALUE; }
                         render();
+                        loadPlanState(requestedDay, request);
                     }
                     @Override public void onError(Exception error) {
                         if (requestedDay == selectedDayMillis && request == loadSequence && !isFinishing() && !isDestroyed()) render();
@@ -159,6 +162,20 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             @Override public void onError(Exception error) {
                 if (requestedDay == selectedDayMillis && request == loadSequence && !isFinishing() && !isDestroyed()) render();
             }
+        });
+    }
+
+    /** A stale plan (P1-08) is still shown, marked as possibly out of date until a re-plan succeeds. */
+    private void loadPlanState(long requestedDay, long request) {
+        RepositoryProvider.getScheduleRepository().getPlanState(new TaskRepository.Callback<com.tempo.app.scheduler.ScheduleState.Snapshot>() {
+            @Override public void onSuccess(com.tempo.app.scheduler.ScheduleState.Snapshot state) {
+                if (requestedDay != selectedDayMillis || request != loadSequence || isFinishing() || isDestroyed()) return;
+                String note = !state.dirty() ? null : state.lastError != null && state.failedRevision == state.revision
+                        ? "This plan may be out of date. " + state.lastError
+                        : "This plan may be out of date. Your latest changes will be planned when the focus session ends or the app next updates the plan.";
+                if (!java.util.Objects.equals(note, staleNote)) { staleNote = note; render(); }
+            }
+            @Override public void onError(Exception error) { }
         });
     }
 
@@ -271,6 +288,10 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             TextView error = label(planError, 13, Ui.RED, false);
             error.setPadding(dp(22), 0, dp(22), dp(8));
             content.addView(error);
+        } else if (staleNote != null) {
+            TextView stale = label(staleNote, 13, MUTED, false);
+            stale.setPadding(dp(22), 0, dp(22), dp(8));
+            content.addView(stale);
         }
         timelineScroll = new ScrollView(this);
         timelineScroll.setFillViewport(true);

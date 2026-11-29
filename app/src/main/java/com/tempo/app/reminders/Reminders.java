@@ -28,6 +28,8 @@ public final class Reminders {
     static final String PREFS = "tempo_reminders";
     static final String ACTION_FIRE = "com.tempo.app.REMINDER";
     static final String EXTRA_SLOT = "scheduleId";
+    /** The version of the alarm: the slot's start and reminder time, and the lead, when it was armed (P1-05). */
+    static final String EXTRA_START = "expectedStart", EXTRA_AT = "expectedAt", EXTRA_LEAD = "leadMinutes";
     private static final String KEY_NOTIFIED = "notifiedSlots";
     public static final int[] LEAD_CHOICES = {0, 5, 10, 15};
 
@@ -94,6 +96,16 @@ public final class Reminders {
         return kept;
     }
 
+    static synchronized boolean wasNotified(Context c, long slotId, long start, long now) {
+        return activeNotified(c, now).contains(slotKey(slotId, start));
+    }
+
+    /** Whether the saved plan predates a change (P1-08); automatic slots are then not reminded. */
+    static boolean planDirty() {
+        return com.tempo.app.scheduler.ScheduleState.read(
+                RepositoryProvider.getDatabaseHelper().getReadableDatabase()).dirty();
+    }
+
     private static String slotKey(long slotId, long start) {
         return slotId + ":" + start;
     }
@@ -111,21 +123,16 @@ public final class Reminders {
         }
         if (!enabled(c)) return;
         long now = System.currentTimeMillis();
-        long lead = leadMinutes(c) * 60_000L;
+        int leadMinutes = leadMinutes(c);
+        long lead = leadMinutes * 60_000L;
         Set<String> notified = activeNotified(c, now);
         try (Cursor cur = RepositoryProvider.getDatabaseHelper().getReadableDatabase().rawQuery(
-                "SELECT s.schedule_id, s.start_time FROM schedule_items s JOIN tasks t ON t.task_id = s.task_id "
-                        + "WHERE s.status = 'PLANNED' AND t.archived = 0 AND t.status IN ('PENDING','IN_PROGRESS') AND s.start_time > ? "
-                        // No second reminder for the next part of the same task right after its break.
-                        + "AND NOT EXISTS (SELECT 1 FROM schedule_items p WHERE p.task_id = s.task_id "
-                        + "AND p.schedule_id <> s.schedule_id AND p.status IN ('PLANNED','COMPLETED') "
-                        + "AND p.end_time <= s.start_time AND p.end_time >= s.start_time - 900000) "
-                        + "ORDER BY s.start_time LIMIT 50", new String[]{String.valueOf(now)})) {
+                ReminderCheck.candidatesSql(planDirty()), new String[]{String.valueOf(now)})) {
             while (cur.moveToNext()) {
                 long id = cur.getLong(0), start = cur.getLong(1);
                 if (notified.contains(slotKey(id, start))) continue; // already reminded
                 long at = Math.max(now + 1_000L, start - lead);
-                PendingIntent fire = pendingFor(c, id);
+                PendingIntent fire = pendingFor(c, id, start, at, leadMinutes);
                 if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) {
                     alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
                 } else {
@@ -140,8 +147,9 @@ public final class Reminders {
         }
     }
 
-    private static PendingIntent pendingFor(Context c, long slotId) {
-        Intent intent = new Intent(c, ReminderReceiver.class).setAction(ACTION_FIRE).putExtra(EXTRA_SLOT, slotId);
+    private static PendingIntent pendingFor(Context c, long slotId, long start, long at, int leadMinutes) {
+        Intent intent = new Intent(c, ReminderReceiver.class).setAction(ACTION_FIRE).putExtra(EXTRA_SLOT, slotId)
+                .putExtra(EXTRA_START, start).putExtra(EXTRA_AT, at).putExtra(EXTRA_LEAD, leadMinutes);
         return PendingIntent.getBroadcast(c, 7506, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 }
