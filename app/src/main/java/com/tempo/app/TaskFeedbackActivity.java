@@ -223,8 +223,8 @@ public final class TaskFeedbackActivity extends AppCompatActivity {
         });
     }
     private void clearTimer() {
-        SharedPreferences prefs=getSharedPreferences("tempo_focus_timer",MODE_PRIVATE);
-        if(token.equals(prefs.getString("sessionToken",null))) prefs.edit().clear().commit();
+        // Only this feedback's own session (task and token); a newer session is never cleared.
+        FocusSessionState.clear(getSharedPreferences(FocusSessionState.PREFS,MODE_PRIVATE),taskId,token);
     }
     private void setBusy(boolean busy) { saving=busy; save.setEnabled(!busy); discard.setEnabled(!busy); cancel.setEnabled(!busy); save.setAlpha(busy?.5f:1f); }
     private void showError(String message) { error.setText(message); error.setVisibility(View.VISIBLE); }

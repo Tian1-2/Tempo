@@ -4,8 +4,6 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import com.tempo.app.learning.LearningRepository;
 import com.tempo.app.learning.LearningStore;
-import com.tempo.app.learning.SessionTiming;
-import java.util.UUID;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Canvas;
@@ -16,7 +14,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -52,11 +49,13 @@ public class FocusTimerActivity extends AppCompatActivity {
     private boolean preparing;
     private static final int REVIEW_SESSION = 42;
     private final Runnable tick = this::refresh;
+    private FocusSessionState.Clock timeSource;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         RepositoryProvider.init(this);
         learning = new LearningRepository(this);
+        timeSource = FocusClock.of(this);
         taskId = getIntent().getIntExtra("taskId", Integer.MIN_VALUE);
         title = getIntent().getStringExtra("title");
         targetMinutes = getIntent().getIntExtra("targetMinutes", 0);
@@ -183,87 +182,66 @@ public class FocusTimerActivity extends AppCompatActivity {
     @Override protected void onStop() { handler.removeCallbacks(tick); super.onStop(); }
     @Override protected void onDestroy() { handler.removeCallbacksAndMessages(null); if (learning != null) learning.close(); super.onDestroy(); }
     private boolean gone() { return isFinishing() || isDestroyed(); }
+    private SharedPreferences prefs() { return getSharedPreferences(PREF, MODE_PRIVATE); }
     /** A session (running or paused, possibly with no time) belongs to this page's task. */
-    private boolean hasOwnSession() { return prefs().getInt("taskId", Integer.MIN_VALUE) == taskId; }
-    /** Android's boot counter; -1 where unavailable. */
-    private int bootCount() {
-        try { return android.provider.Settings.Global.getInt(getContentResolver(), android.provider.Settings.Global.BOOT_COUNT); }
-        catch (android.provider.Settings.SettingNotFoundException | RuntimeException unknown) { return -1; }
-    }
-    /**
-     * Time in the current running segment, from the monotonic clock. Only valid within the boot that
-     * started it: elapsedRealtime() restarts at zero after a reboot, so then the segment is unknown.
-     */
-    private long runningMillis(long started, long monotonic) {
-        if (started <= 0 || monotonic < started) return 0;
-        int bootAtStart = prefs().getInt("startedBoot", -1), bootNow = bootCount();
-        if (bootAtStart >= 0 && bootNow >= 0 && bootAtStart != bootNow) return 0;
-        return monotonic - started;
-    }
+    private boolean hasOwnSession() { return FocusSessionState.owner(prefs()) == taskId; }
+    private boolean isRunning() { return hasOwnSession() && FocusSessionState.isRunning(prefs()); }
+    private long elapsed() { return FocusSessionState.elapsed(prefs(), taskId, timeSource); }
+    /** The token of this task's session as this page sees it now; actions taken later carry it. */
+    private String ownToken() { return FocusSessionState.ensureToken(prefs(), taskId); }
     private void offerDiscard() {
+        String token = ownToken();
         new AlertDialog.Builder(this).setTitle("Discard this session?")
                 .setMessage("No focus time was recorded for this session. Discarding it lets you record time manually and plan again.")
                 .setNegativeButton("Keep", null)
                 .setPositiveButton("Discard", (d, w) -> {
-                    clear();
-                    com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                    // Only the session shown when the dialog opened; a newer one is left alone.
+                    if (FocusSessionState.clear(prefs(), taskId, token)) com.tempo.app.scheduler.AutoScheduler.replan(this, null);
                     refresh();
                 }).show();
     }
-    private SharedPreferences prefs() { return getSharedPreferences(PREF, MODE_PRIVATE); }
-    private boolean isRunning() { return prefs().getInt("taskId", Integer.MIN_VALUE) == taskId && prefs().getLong("started", 0) > 0; }
-    private long elapsed() {
-        if (prefs().getInt("taskId", Integer.MIN_VALUE) != taskId) return 0;
-        long started = prefs().getLong("started", 0);
-        return prefs().getLong("elapsed", 0) + runningMillis(started, SystemClock.elapsedRealtime());
-    }
     private void start() {
         if (preparing) return;
-        int active = prefs().getInt("taskId", Integer.MIN_VALUE);
+        int active = FocusSessionState.owner(prefs());
         if (active != Integer.MIN_VALUE && active != taskId) {
             new AlertDialog.Builder(this).setMessage("Finish the timer that is running for another task first.")
                     .setPositiveButton("OK", null).show(); return;
         }
-        if (taskId <= 0) { beginClock(); return; }
+        if (taskId <= 0) { // sample task: nothing is learned or saved
+            if (!FocusSessionState.begin(prefs(), taskId, timeSource).owned()) showOtherTaskRunning();
+            return;
+        }
         preparing = true; refresh();
-        learning.prepare(taskId, new TaskRepository.Callback<LearningStore.Prepared>() {
-            @Override public void onSuccess(LearningStore.Prepared result) {
+        final SharedPreferences store = prefs();
+        final FocusSessionState.Clock clocks = timeSource;
+        // The ownership check and the session write happen together, on the learning thread, inside
+        // the transaction that freezes the learning snapshot (P1-03, P1-07).
+        learning.begin(taskId, () -> {
+            FocusSessionState.Claim claim = FocusSessionState.begin(store, taskId, clocks);
+            return !claim.owned() ? null : claim == FocusSessionState.Claim.STARTED;
+        }, new TaskRepository.Callback<LearningStore.Begun>() {
+            @Override public void onSuccess(LearningStore.Begun result) {
                 preparing = false;
-                targetMinutes = result.prediction; previousFocusSeconds = result.previousMinutes * 60;
-                beginClock(); refresh();
+                targetMinutes = result.prepared.prediction; previousFocusSeconds = result.prepared.previousMinutes * 60;
+                refresh();
             }
             @Override public void onError(Exception e) {
                 preparing = false; refresh();
-                new AlertDialog.Builder(FocusTimerActivity.this).setMessage(e.getMessage()).setPositiveButton("OK", null).show();
+                if (!gone()) new AlertDialog.Builder(FocusTimerActivity.this).setMessage(e.getMessage()).setPositiveButton("OK", null).show();
             }
         });
     }
-    private void beginClock() {
-        SharedPreferences.Editor editor = prefs().edit().putInt("taskId", taskId).putLong("started", SystemClock.elapsedRealtime())
-                .putLong("startedWall",System.currentTimeMillis()).putInt("startedBoot", bootCount());
-        if (!prefs().contains("sessionStartWall")) editor.putLong("sessionStartWall", System.currentTimeMillis());
-        if(!prefs().contains("timingTrusted")) editor.putBoolean("timingTrusted",prefs().getLong("elapsed",0)==0);
-        if (prefs().getString("sessionToken", null) == null) editor.putString("sessionToken", UUID.randomUUID().toString());
-        editor.commit();
+    private void showOtherTaskRunning() {
+        new AlertDialog.Builder(this).setMessage("Finish the timer that is running for another task first.")
+                .setPositiveButton("OK", null).show();
     }
-    private void pause() {
-        long started=prefs().getLong("started",0), wall=prefs().getLong("startedWall",0);
-        long monotonic=SystemClock.elapsedRealtime(), elapsedAtPause=prefs().getLong("elapsed",0)+runningMillis(started,monotonic);
-        SharedPreferences.Editor edit=prefs().edit();
-        if(started>0) {
-            long end=System.currentTimeMillis();
-            if(SessionTiming.clocksAgree(wall,started,end,monotonic) && end>wall) {
-                String segments=prefs().getString("segments","");
-                edit.putString("segments",segments+(segments.isEmpty()?"":";")+wall+","+(wall+monotonic-started));
-            } else edit.putBoolean("timingTrusted",false);
-        }
-        edit.putLong("elapsed",elapsedAtPause).putLong("started",0).putLong("startedWall",0).commit();
-    }
+    private void pause() { FocusSessionState.pause(prefs(), taskId, ownToken(), timeSource); }
     private void reviewPreviousDaySession() {
         SharedPreferences state = prefs();
         if (!FocusSessionState.isFromEarlierDay(state, System.currentTimeMillis()) || isFinishing()) return;
-        if (FocusSessionState.isRunning(state)) pause();
-        int previousTask = state.getInt("taskId", Integer.MIN_VALUE);
+        int previousTask = FocusSessionState.owner(state);
+        String previousToken = FocusSessionState.token(state);
+        FocusSessionState.pause(state, previousTask, previousToken, timeSource);
         if (previousTask != taskId) {
             new AlertDialog.Builder(this).setTitle("Previous focus session")
                     .setMessage("A session from an earlier day is still open. Review or discard it before starting another timer. You can still add and plan tasks.")
@@ -272,7 +250,7 @@ public class FocusTimerActivity extends AppCompatActivity {
                                     new TaskRepository.Callback<com.tempo.app.model.Task>() {
                                         @Override public void onSuccess(com.tempo.app.model.Task task) {
                                             if (gone()) return;
-                                            if (task == null) { discardOrphan(); return; }
+                                            if (task == null) { discardOrphan(previousTask); return; }
                                             Intent intent = new Intent(FocusTimerActivity.this, FocusTimerActivity.class);
                                             intent.putExtra("taskId", task.getTaskId());
                                             intent.putExtra("title", task.getTitle());
@@ -282,8 +260,8 @@ public class FocusTimerActivity extends AppCompatActivity {
                                         @Override public void onError(Exception error) { }
                                     }))
                     .setNeutralButton("Discard session", (dialog, which) -> {
-                        clear();
-                        com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                        if (FocusSessionState.clear(prefs(), previousTask, previousToken))
+                            com.tempo.app.scheduler.AutoScheduler.replan(this, null);
                         refresh();
                     })
                     .setNegativeButton("Later", (dialog, which) -> finish()).show();
@@ -293,37 +271,30 @@ public class FocusTimerActivity extends AppCompatActivity {
                 .setMessage("This timer was started on an earlier day. Review its recorded time before saving, or discard the session. It will not resume automatically.")
                 .setPositiveButton("Finish and review", (dialog, which) -> finishSession())
                 .setNeutralButton("Discard session", (dialog, which) -> {
-                    clear();
-                    com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                    if (FocusSessionState.clear(prefs(), taskId, previousToken))
+                        com.tempo.app.scheduler.AutoScheduler.replan(this, null);
                     finish();
                 })
                 .setNegativeButton("Later", (dialog, which) -> finish()).show();
     }
     /** The previous session's task was deleted or was a sample: nothing to open, so drop it. */
-    private void discardOrphan() {
+    private void discardOrphan(int orphanTask) {
         new AlertDialog.Builder(this).setTitle("Previous session can't be opened")
                 .setMessage("The task of the earlier focus session no longer exists. Discard that session to continue.")
                 .setPositiveButton("Discard session", (d, w) -> {
-                    clear();
-                    com.tempo.app.scheduler.AutoScheduler.replan(this, null);
+                    if (FocusSessionState.clearOrphan(prefs(), orphanTask)) com.tempo.app.scheduler.AutoScheduler.replan(this, null);
                     refresh();
                 })
                 .setNegativeButton("Later", (d, w) -> finish()).show();
     }
     private void refresh() {
         if (gone()) return;
-        long savedStart=prefs().getLong("started",0),savedWall=prefs().getLong("startedWall",0);
-        long monotonic=SystemClock.elapsedRealtime();
-        if(prefs().getInt("taskId",Integer.MIN_VALUE)==taskId && savedStart>0 && savedWall>0
-                && !SessionTiming.clocksAgree(savedWall,savedStart,System.currentTimeMillis(),monotonic)) {
-            // Reboot or a wall-clock jump: stop the segment and mark its wall-clock times as unreliable.
-            // Within the same boot the monotonic clock still measured the focus time, so keep it;
-            // after a reboot that segment cannot be known and only the paused time remains.
-            long kept = prefs().getLong("elapsed",0) + runningMillis(savedStart, monotonic);
-            prefs().edit().putLong("elapsed",kept).putLong("started",0).putLong("startedWall",0)
-                    .putBoolean("timingTrusted",false).commit();
-            android.widget.Toast.makeText(this, kept > 0
-                    ? "Timer paused after a clock change. Review the recorded minutes before saving."
+        // A restart or a clock change pauses the session for review (P1-04); known time is kept.
+        FocusSessionState.Recovery recovery = FocusSessionState.normalize(prefs(), timeSource);
+        if (recovery != FocusSessionState.Recovery.NONE && hasOwnSession()) {
+            android.widget.Toast.makeText(this, elapsed() > 0
+                    ? "Timer paused after a " + (recovery == FocusSessionState.Recovery.RESTARTED ? "restart" : "clock change")
+                            + ". Review the recorded minutes before saving."
                     : "Timer stopped after a restart. Resume, or use Finish to discard the empty session.",
                     android.widget.Toast.LENGTH_LONG).show();
         }
@@ -350,17 +321,14 @@ public class FocusTimerActivity extends AppCompatActivity {
         handler.postDelayed(tick, 1000);
     }
     private void finishSession() {
-        if (preparing) return;
-        pause(); refresh();
+        if (preparing || !hasOwnSession()) return;
+        String token = ownToken();
+        FocusSessionState.pause(prefs(), taskId, token, timeSource); refresh();
         if (taskId <= 0) {
             new AlertDialog.Builder(this).setMessage("This is a sample task, so nothing will be saved. Use a real task to record time.")
-                    .setPositiveButton("End", (d, w) -> { clear(); finish(); }).setNegativeButton("Back", null).show();
+                    .setPositiveButton("End", (d, w) -> { FocusSessionState.clear(prefs(), taskId, token); finish(); })
+                    .setNegativeButton("Back", null).show();
             return;
-        }
-        String token = prefs().getString("sessionToken", null);
-        if (token == null) {
-            token = UUID.randomUUID().toString();
-            prefs().edit().putString("sessionToken", token).commit();
         }
         int minutes = (int) Math.min(Integer.MAX_VALUE, Math.max(1, (elapsed() + 59_999) / 60_000));
         Intent intent = new Intent(this, TaskFeedbackActivity.class);
@@ -376,7 +344,6 @@ public class FocusTimerActivity extends AppCompatActivity {
         if (requestCode == REVIEW_SESSION && resultCode == RESULT_OK) finish();
         else refresh();
     }
-    private void clear() { prefs().edit().clear().apply(); }
     private TextView text(String value, int size, int color, boolean bold) {
         TextView v = new TextView(this); v.setText(value); v.setTextSize(size); v.setTextColor(color);
         if (bold) v.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return v;

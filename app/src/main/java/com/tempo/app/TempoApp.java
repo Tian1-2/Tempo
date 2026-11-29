@@ -15,6 +15,10 @@ public class TempoApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
         com.tempo.app.repository.RepositoryProvider.init(this);
+        // Every process start (also the one after a reboot, from BootReceiver): a timer session whose
+        // monotonic start belongs to an earlier boot is paused for review, so no page, receiver or
+        // the scheduler treats it as running (P1-04).
+        FocusSessionState.normalize(getSharedPreferences(FocusSessionState.PREFS, MODE_PRIVATE), FocusClock.of(this));
         // After a restart: finish a plan that a crash, a failure or a running timer postponed (P1-08).
         com.tempo.app.scheduler.AutoScheduler.ensureFresh(this);
         Ui.applyTheme(this);

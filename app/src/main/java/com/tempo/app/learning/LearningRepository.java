@@ -30,8 +30,21 @@ public final class LearningRepository {
             } catch (Exception e) { main.post(() -> { if (!closed && callback != null) callback.onError(e); }); }
         });
     }
-    public void prepare(int taskId, TaskRepository.Callback<LearningStore.Prepared> callback) {
-        run(store -> store.prepare(taskId, System.currentTimeMillis()), callback);
+    /** Read-only prediction for the timer page; freezes nothing (P1-07). */
+    public void preview(int taskId, TaskRepository.Callback<LearningStore.Prepared> callback) {
+        run(store -> store.preview(taskId, System.currentTimeMillis()), callback);
+    }
+
+    /**
+     * Starts the timer for a task (P1-03, P1-07): on the learning thread, claims the session and
+     * freezes the snapshot in one transaction. A page that was closed (or rotated) before this
+     * request ran never claims the timer.
+     */
+    public void begin(int taskId, LearningStore.OwnershipClaim ownership, TaskRepository.Callback<LearningStore.Begun> callback) {
+        run(store -> {
+            if (closed) throw new IllegalStateException("The timer page was closed before the timer started.");
+            return store.begin(taskId, System.currentTimeMillis(), ownership);
+        }, callback);
     }
     public void refresh(TaskRepository.Callback<Void> callback) {
         run(store -> { store.refreshPredictions(System.currentTimeMillis()); return null; }, callback);

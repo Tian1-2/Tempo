@@ -98,6 +98,86 @@ public final class LearningStore {
         public String title, outcome, source, category;
     }
 
+    /**
+     * The timer page's read-only look ahead (P1-07): the current prediction and the minutes already
+     * recorded. Nothing is frozen, so leaving the page before the timer starts leaves no trace.
+     */
+    public Prepared preview(int taskId, long now) {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            refreshPredictionsInTransaction(db, now);
+            Task task = openTask(taskId);
+            Prepared result = new Prepared(task.getPredictedDuration() > 0 ? task.getPredictedDuration() : task.getEstimatedDuration(),
+                    actualMinutes(db, taskId));
+            db.setTransactionSuccessful();
+            return result;
+        } finally { db.endTransaction(); }
+    }
+
+    /** Claims the focus timer for a task; see {@link #begin}. */
+    public interface OwnershipClaim {
+        /**
+         * Atomically takes or confirms ownership of the timer. Returns null when another task owns
+         * it, TRUE for a new session with no time yet, FALSE for this task's existing session.
+         */
+        Boolean claim();
+    }
+
+    /** Started timer: the frozen prediction and whether this call started a new session. */
+    public static final class Begun {
+        public final Prepared prepared;
+        public final boolean newSession;
+        Begun(Prepared prepared, boolean newSession) { this.prepared = prepared; this.newSession = newSession; }
+    }
+
+    /**
+     * Starts execution (P1-07): within one transaction, claims the timer and, only if that succeeds,
+     * freezes the learning snapshot from the task as it is at this moment (estimate, prediction,
+     * category, type, difficulty, deadline). If another task owns the timer nothing is written. A
+     * snapshot that already exists is never replaced, so the first real start stays the reference.
+     * A session that already had time but no snapshot (e.g. a crash between starting the timer and
+     * this commit) gets one that is not evaluable, because its prediction is no longer from before
+     * the work began. If the process dies after the timer is claimed but before this commits, the
+     * feedback save records a non-evaluable snapshot instead.
+     */
+    public Begun begin(int taskId, long now, OwnershipClaim ownership) {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            refreshPredictionsInTransaction(db, now);
+            Task task = openTask(taskId);
+            long actual = actualMinutes(db, taskId);
+            Boolean fresh = ownership.claim();
+            if (fresh == null) throw new IllegalStateException("Finish the timer that is running for another task first.");
+            capture(db, task, fresh ? actual : Math.max(1, actual), now);
+            Prepared result = new Prepared(frozenPrediction(db, task), actual);
+            db.setTransactionSuccessful();
+            return new Begun(result, fresh);
+        } finally { db.endTransaction(); }
+    }
+
+    private Task openTask(int taskId) {
+        Task task = new TaskDao(helper).getTaskById(taskId);
+        if (task == null || task.isArchived()) throw new IllegalArgumentException("Task no longer exists.");
+        if ("COMPLETED".equals(task.getStatus())) throw new IllegalArgumentException("This task is already completed.");
+        return task;
+    }
+
+    /** The prediction frozen at the first start, or the current one if nothing is frozen yet. */
+    private static int frozenPrediction(SQLiteDatabase db, Task task) {
+        try (Cursor c = db.rawQuery("SELECT prediction FROM learning_snapshots WHERE task_id=?",
+                new String[]{String.valueOf(task.getTaskId())})) {
+            if (c.moveToFirst() && c.getInt(0) > 0) return c.getInt(0);
+        }
+        return task.getPredictedDuration() > 0 ? task.getPredictedDuration() : task.getEstimatedDuration();
+    }
+
+    /**
+     * Records that work on the task starts now and freezes its snapshot, without a timer claim.
+     * Used where a start is known to happen (sample and demo data, tests); the app's timer uses
+     * {@link #preview} and {@link #begin}.
+     */
     public Prepared prepare(int taskId, long now) {
         SQLiteDatabase db = helper.getWritableDatabase();
         db.beginTransaction();
