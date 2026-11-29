@@ -139,8 +139,12 @@ public final class ScheduleService {
                 profile.getFocusDuration(), profile.getBreakDuration(), maxTaskMinutes);
         ScheduleGenerator.Result result = new ScheduleGenerator().generate(request);
         List<ScheduleItem> fresh = ScheduleModelAdapter.newScheduleItems(date, result);
-        if (keepUpcoming) schedules.replaceMissedGeneratedForDateSync(date, fresh, keepFrom);
-        else schedules.replaceGeneratedForDateSync(date, fresh, Long.MIN_VALUE);
+        // Slots that already started stay as PAST_PLAN history (P1-02); an ongoing one up to now.
+        if (keepUpcoming) schedules.replaceMissedGeneratedForDateSync(date, fresh, keepFrom, earliest);
+        else {
+            schedules.retireMissedGeneratedSync(date, earliest, earliest);
+            schedules.replaceGeneratedForDateSync(date, fresh, Long.MIN_VALUE);
+        }
         return result;
     }
 
@@ -206,8 +210,13 @@ public final class ScheduleService {
             LearningStore learning = new LearningStore(RepositoryProvider.getDatabaseHelper());
             learning.refreshPredictions(now);
             checkFutureLocks(learning, now);
-            if (!keepUpcoming) for (String date : dates) {
-                schedules.replaceGeneratedForDateSync(date, Collections.<ScheduleItem>emptyList(), Long.MIN_VALUE);
+            if (!keepUpcoming) {
+                // What was planned before now is kept as history; only slots still ahead are cleared.
+                long boundary = Math.floorDiv(now + MINUTE - 1, MINUTE) * MINUTE;
+                for (String date : dates) {
+                    schedules.retireMissedGeneratedSync(date, boundary, boundary);
+                    schedules.replaceGeneratedForDateSync(date, Collections.<ScheduleItem>emptyList(), Long.MIN_VALUE);
+                }
             }
             List<ScheduleGenerator.Result> results = new ArrayList<>();
             for (String date : dates) {

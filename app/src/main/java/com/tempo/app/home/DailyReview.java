@@ -91,14 +91,22 @@ public final class DailyReview {
 
         Set<Integer> planned = new HashSet<>();
         Set<Integer> pending = new HashSet<>();
-        int plannedMinutes = 0;
+        // A missed slot kept as PAST_PLAN history and the slot that work was re-planned into describe
+        // the same work: per task, the day's plan is the larger of the two, never their sum.
+        Map<Integer, Integer> currentMinutes = new HashMap<>(), historyMinutes = new HashMap<>();
         if (daySchedule != null) for (ScheduleItem item : daySchedule) {
             if (item == null || "CANCELLED".equals(item.getStatus())) continue; // cancelled after early completion
             planned.add(item.getTaskId());
             Task task = byId.get(item.getTaskId());
             if ("PLANNED".equals(item.getStatus()) && task != null && !task.isArchived()
                     && !"COMPLETED".equals(task.getStatus())) pending.add(item.getTaskId());
-            plannedMinutes += (int) Math.max(0, (item.getEndTime() - item.getStartTime()) / 60_000L);
+            int length = (int) Math.max(0, (item.getEndTime() - item.getStartTime()) / 60_000L);
+            (ScheduleItem.PAST_PLAN.equals(item.getStatus()) ? historyMinutes : currentMinutes)
+                    .merge(item.getTaskId(), length, Integer::sum);
+        }
+        int plannedMinutes = 0;
+        for (int id : planned) {
+            plannedMinutes += Math.max(currentMinutes.getOrDefault(id, 0), historyMinutes.getOrDefault(id, 0));
         }
         Set<Integer> completedByEnd = new HashSet<>();
         Set<Integer> finishedOnDay = new HashSet<>();

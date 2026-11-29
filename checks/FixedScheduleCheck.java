@@ -68,7 +68,9 @@ public final class FixedScheduleCheck {
             fresh.setTaskId(task.getTaskId()); fresh.setScheduledDate("2026-11-17");
             fresh.setStartTime(11 * 60 * M); fresh.setEndTime(12 * 60 * M); fresh.setStatus("PLANNED");
             schedules.replaceMissedGeneratedForDate("2026-11-17", Collections.singletonList(fresh), 10 * 60 * M + M);
-            check(number("SELECT COUNT(*) FROM schedule_items WHERE schedule_id=" + missed) == 0, "missed automatic slot removed");
+            // P1-02: a missed automatic slot is kept as history, not deleted, and no longer counts as planned.
+            check(number("SELECT COUNT(*) FROM schedule_items WHERE schedule_id=" + missed + " AND status='PAST_PLAN'") == 1,
+                    "missed automatic slot kept as PAST_PLAN history");
             check(number("SELECT COUNT(*) FROM schedule_items WHERE schedule_id=" + upcoming) == 1, "upcoming automatic slot kept with its id");
             check(number("SELECT COUNT(*) FROM schedule_items WHERE schedule_id=" + manual) == 1, "manual slot kept");
             check(number("SELECT COUNT(*) FROM schedule_items WHERE start_time=" + 11 * 60 * M) == 1, "re-placed work inserted");

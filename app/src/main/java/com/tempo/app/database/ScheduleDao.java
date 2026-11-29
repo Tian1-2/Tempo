@@ -69,9 +69,70 @@ public class ScheduleDao {
         replaceGenerated(date, items, "scheduled_date = ? AND is_manually_edited = 0 AND status = ? AND start_time >= ?", preserveBefore);
     }
 
-    /** Deletes automatic PLANNED slots that started before {@code keepFrom}; later ones stay. */
+    /** Light refresh: keeps automatic slots from {@code keepFrom} on, retires earlier ones, inserts {@code items}. */
     public void replaceMissedGeneratedForDate(String date, List<ScheduleItem> items, long keepFrom) {
-        replaceGenerated(date, items, "scheduled_date = ? AND is_manually_edited = 0 AND status = ? AND start_time < ?", keepFrom);
+        replaceMissedGeneratedForDate(date, items, keepFrom, Math.floorDiv(System.currentTimeMillis() + 59_999L, 60_000L) * 60_000L);
+    }
+
+    /**
+     * Light refresh: automatic slots that started before {@code keepFrom} are retired as history
+     * ({@link #retireMissedGenerated}, cut at {@code cutAt}); later ones stay; {@code items} are added.
+     */
+    public void replaceMissedGeneratedForDate(String date, List<ScheduleItem> items, long keepFrom, long cutAt) {
+        SQLiteDatabase db = dbHelper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            retireMissedGenerated(date, keepFrom, cutAt);
+            replaceGenerated(date, items, "scheduled_date = ? AND is_manually_edited = 0 AND status = ? AND start_time < ?", keepFrom);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    /**
+     * Keeps what was planned before a re-plan. Automatic PLANNED slots on {@code date} that started
+     * before {@code before} become {@link ScheduleItem#PAST_PLAN} history ending at {@code cutAt} at
+     * the latest, so an ongoing slot keeps only its elapsed part and the rest is planned again.
+     * History never reserves time: the scheduler and every capacity query skip PAST_PLAN. When the
+     * task already has history on this date, a newly missed slot is only a re-plan of that same work
+     * and is removed instead, so repeated re-plans cannot pile up history. Manual and completed slots
+     * are not touched. Returns the number of slots kept as history.
+     */
+    public int retireMissedGenerated(String date, long before, long cutAt) {
+        SQLiteDatabase db = dbHelper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            java.util.Set<Integer> hadHistory = new java.util.HashSet<>();
+            try (Cursor c = db.rawQuery("SELECT DISTINCT task_id FROM schedule_items WHERE scheduled_date = ? AND status = ?",
+                    new String[]{date, ScheduleItem.PAST_PLAN})) {
+                while (c.moveToNext()) hadHistory.add(c.getInt(0));
+            }
+            List<long[]> missed = new ArrayList<>();
+            try (Cursor c = db.rawQuery("SELECT schedule_id, task_id, start_time, end_time FROM schedule_items "
+                    + "WHERE scheduled_date = ? AND is_manually_edited = 0 AND status = 'PLANNED' AND start_time < ?",
+                    new String[]{date, String.valueOf(before)})) {
+                while (c.moveToNext()) missed.add(new long[]{c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3)});
+            }
+            int kept = 0;
+            for (long[] row : missed) {
+                String id = String.valueOf(row[0]);
+                long end = Math.min(row[3], cutAt);
+                if (hadHistory.contains((int) row[1]) || end <= row[2]) {
+                    db.delete("schedule_items", "schedule_id = ?", new String[]{id});
+                    continue;
+                }
+                ContentValues values = new ContentValues();
+                values.put("status", ScheduleItem.PAST_PLAN);
+                values.put("end_time", end);
+                db.update("schedule_items", values, "schedule_id = ?", new String[]{id});
+                kept++;
+            }
+            db.setTransactionSuccessful();
+            return kept;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     private void replaceGenerated(String date, List<ScheduleItem> items, String where, long time) {
