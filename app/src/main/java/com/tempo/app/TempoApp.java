@@ -15,6 +15,9 @@ public class TempoApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
         Ui.applyTheme(this);
+        // Every component (including a page Android restores after the process was killed) can rely
+        // on the database helper existing.
+        com.tempo.app.repository.RepositoryProvider.init(this);
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             @Override public void onActivityPreCreated(Activity activity, Bundle state) { Ui.applyTheme(activity); }
             @Override public void onActivityCreated(Activity activity, Bundle state) { }

@@ -20,6 +20,9 @@ public class AppDatabaseHelper extends SQLiteOpenHelper {
 
     public AppDatabaseHelper(Context context) {
         super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        // Readers no longer block the writer (and vice versa) while the timer, reminders and pages
+        // touch the database at the same time.
+        setWriteAheadLoggingEnabled(true);
     }
 
     // Enable foreign keys (SQLite does not enforce them unless asked)

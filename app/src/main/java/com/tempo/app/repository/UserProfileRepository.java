@@ -11,12 +11,18 @@ import java.util.concurrent.Executors;
 
 public class UserProfileRepository {
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private final UserProfileDao userProfileDao;
 
+    /** Own worker thread; prefer {@link RepositoryProvider}, which shares one. */
     public UserProfileRepository(UserProfileDao userProfileDao) {
+        this(userProfileDao, Executors.newSingleThreadExecutor());
+    }
+
+    public UserProfileRepository(UserProfileDao userProfileDao, ExecutorService executor) {
+        this.executor = executor;
         this.userProfileDao = userProfileDao;
     }
 

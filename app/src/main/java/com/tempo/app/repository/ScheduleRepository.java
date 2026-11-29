@@ -12,12 +12,18 @@ import java.util.concurrent.Executors;
 
 public class ScheduleRepository {
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private final ScheduleDao scheduleDao;
 
+    /** Own worker thread; prefer {@link RepositoryProvider}, which shares one. */
     public ScheduleRepository(ScheduleDao scheduleDao) {
+        this(scheduleDao, Executors.newSingleThreadExecutor());
+    }
+
+    public ScheduleRepository(ScheduleDao scheduleDao, ExecutorService executor) {
+        this.executor = executor;
         this.scheduleDao = scheduleDao;
     }
 

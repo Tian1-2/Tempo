@@ -46,7 +46,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             taskId = cur.getInt(0); title = cur.getString(1); start = cur.getLong(2); end = cur.getLong(3);
             minutes = cur.getInt(4) > 0 ? cur.getInt(4) : cur.getInt(5);
         }
-        Reminders.prefs(c).edit().putLong("notifiedSlot", slotId).putLong("notifiedStart", start).apply();
+        Reminders.markReminded(c, slotId, start);
         if (start < System.currentTimeMillis() - 60_000L) return; // too late to be useful
         boolean timerBusy = c.getSharedPreferences(FocusSessionState.PREFS, Context.MODE_PRIVATE)
                 .getInt("taskId", Integer.MIN_VALUE) != Integer.MIN_VALUE;

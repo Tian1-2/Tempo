@@ -22,7 +22,6 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.tempo.app.home.DailyReview;
 import com.tempo.app.home.MorningReview;
-import com.tempo.app.database.AppDatabaseHelper;
 import com.tempo.app.learning.LearningStore;
 import com.tempo.app.model.ScheduleItem;
 import com.tempo.app.model.Task;
@@ -236,9 +235,7 @@ public class HomeActivity extends AppCompatActivity {
         List<ScheduleItem> yesterdaySlots = RepositoryProvider.getScheduleRepository().getScheduleByDateSync(dateKey(yesterdayStart));
         DailyReview today = DailyReview.compute(todayStart, tomorrowStart, todaySlots, tasks, feedback);
         Map<Integer, Integer> originalEstimates;
-        try (AppDatabaseHelper helper = new AppDatabaseHelper(this)) {
-            originalEstimates = new LearningStore(helper).reviewEstimates(now);
-        }
+        originalEstimates = new LearningStore(RepositoryProvider.getDatabaseHelper()).reviewEstimates(now);
         DailyReview yesterday = DailyReview.compute(yesterdayStart, todayStart, yesterdaySlots, tasks, feedback,
                 originalEstimates);
         List<Row> rows = buildRows(todaySlots, tasks, now);

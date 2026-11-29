@@ -15,14 +15,20 @@ import java.util.concurrent.Executors;
 public class TaskRepository {
 
     // Background executor: every database call runs here
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor;
     // Main-thread handler: delivers results back to the UI thread
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private final TaskDao taskDao;
     private final TaskFeedbackDao feedbackDao;
 
+    /** Own worker thread; prefer {@link RepositoryProvider}, which shares one. */
     public TaskRepository(TaskDao taskDao, TaskFeedbackDao feedbackDao) {
+        this(taskDao, feedbackDao, Executors.newSingleThreadExecutor());
+    }
+
+    public TaskRepository(TaskDao taskDao, TaskFeedbackDao feedbackDao, ExecutorService executor) {
+        this.executor = executor;
         this.taskDao = taskDao;
         this.feedbackDao = feedbackDao;
     }

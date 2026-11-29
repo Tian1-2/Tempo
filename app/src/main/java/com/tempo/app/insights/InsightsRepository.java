@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import com.tempo.app.database.AppDatabaseHelper;
+import com.tempo.app.repository.RepositoryProvider;
 import com.tempo.app.database.TaskDao;
 import com.tempo.app.database.TaskFeedbackDao;
 
@@ -32,7 +33,9 @@ public final class InsightsRepository {
     public void load(Callback callback) {
         if (closed) return;
         executor.execute(() -> {
-            try (AppDatabaseHelper helper = new AppDatabaseHelper(context)) {
+            try {
+                RepositoryProvider.init(context);
+                AppDatabaseHelper helper = RepositoryProvider.getDatabaseHelper();
                 SQLiteDatabase db = helper.getReadableDatabase();
                 InsightsStats stats;
                 LearningSummary learning;
