@@ -105,6 +105,13 @@ public class ScheduleRepository {
         scheduleDao.replaceGeneratedForDate(date, items, preserveBefore);
     }
 
+    public void clearPlanNotice() {
+        executor.execute(() -> {
+            try { scheduleDao.clearPlanNotice(); }
+            catch (RuntimeException e) { android.util.Log.w("ScheduleRepository", "Could not clear the plan notice", e); }
+        });
+    }
+
     /** Whether the saved plan is stale (P1-08), read on the database thread. */
     public void getPlanState(TaskRepository.Callback<com.tempo.app.scheduler.ScheduleState.Snapshot> callback) {
         executor.execute(() -> {

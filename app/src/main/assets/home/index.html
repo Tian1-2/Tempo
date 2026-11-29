@@ -189,7 +189,8 @@
   var CAT = { Study: "var(--study)", Work: "var(--work)", Life: "var(--life)" };
   var showingReview = false;
   var reviewDay = null; // the day the review was opened on
-  var greetedLoad = null;
+  var greetedDay = null; // the day whose review this page has already opened by itself
+  var lastRaw = null;
 
   function demo() {
     return {
@@ -389,18 +390,32 @@
     });
   }
 
-  function render() {
+  function loadError(d) {
+    return '<section class="card notice fade"><div><b>' + esc(d.loadError) + '</b><br>' +
+      '<button class="pill" data-act="retry">Try again</button></div></section>';
+  }
+
+  // soft: a background refresh of what is already shown (new plan, the clock moved on). It keeps the
+  // scroll position, skips the entrance animation and does nothing when the data did not change.
+  function render(soft) {
+    var raw = bridge ? bridge.getData() : null;
+    if (soft && raw && raw === lastRaw) return;
+    lastRaw = raw;
     var d = data(), app = document.getElementById("app");
     if (!d) { app.innerHTML = ""; return; }
     document.documentElement.classList.toggle("dark", !!d.dark);
+    if (d.loadError && !d.dayKey) { app.innerHTML = loadError(d); return; } // nothing loaded yet
     // Re-checked on every refresh: Home stays open overnight, so the morning review must be able
     // to appear on a resume, and a review left open must not carry over into the next day.
-    // Apply showReview once per load, so tapping "Start my day" re-renders the overview.
-    if (d.showReview && d.loadId !== greetedLoad) { greetedLoad = d.loadId; showingReview = true; reviewDay = d.dayKey; }
+    // Opened by itself at most once per day per page, so refreshes do not bring it back.
+    if (d.showReview && d.dayKey !== greetedDay) { greetedDay = d.dayKey; showingReview = true; reviewDay = d.dayKey; }
     else if (showingReview && reviewDay && d.dayKey && reviewDay !== d.dayKey) showingReview = false;
-    app.innerHTML = showingReview ? review(d) : overview(d);
-    window.scrollTo(0, 0);
-    animate(app);
+    var y = soft ? window.scrollY : 0;
+    app.innerHTML = (d.loadError ? loadError(d) : "") + (showingReview ? review(d) : overview(d));
+    window.scrollTo(0, y);
+    if (!soft) animate(app);
+    // Reported only once the review is really on screen (P2-R05).
+    if (showingReview && reviewDay) call("reviewShown", reviewDay);
   }
 
   document.addEventListener("click", function (e) {
@@ -408,7 +423,8 @@
     if (!el) return;
     var act = el.getAttribute("data-act");
     if (act === "review") { var cur = data(); showingReview = true; reviewDay = cur && cur.dayKey; render(); }
-    else if (act === "start") { showingReview = false; call("finishGreeting"); render(); }
+    else if (act === "start") { var day = reviewDay; showingReview = false; call("finishGreeting", day); render(); }
+    else if (act === "retry") call("retry");
     else if (act === "schedule") call("openSchedule");
     else if (act === "add") call("openAdd");
     else if (act === "insights") call("openInsights");
@@ -422,7 +438,7 @@
   });
 
   // HomeActivity calls this whenever fresh data is ready (first load and every onResume).
-  window.tempoRender = function () { render(); };
+  window.tempoRender = function (soft) { render(!!soft); };
   if (!bridge) {
     // Desktop preview: ?review shows the morning review.
     showingReview = location.search.indexOf("review") >= 0;

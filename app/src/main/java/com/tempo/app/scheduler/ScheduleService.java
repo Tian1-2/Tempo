@@ -354,10 +354,15 @@ public final class ScheduleService {
         for (long id : release) {
             android.content.ContentValues values = new android.content.ContentValues();
             values.put("is_manually_edited", 0);
-            db.update("schedule_items", values, "schedule_id = ?", new String[]{String.valueOf(id)});
+            if (db.update("schedule_items", values, "schedule_id = ?", new String[]{String.valueOf(id)}) != 1)
+                throw new IllegalStateException("Could not release locked slot " + id);
         }
-        if (!release.isEmpty()) android.util.Log.i("ScheduleService", "Released " + release.size()
-                + " locked slot(s) that no longer fit the routine, commitments or deadline");
+        if (!release.isEmpty()) {
+            // Never silent (P2-R07): the schedule page tells the user once.
+            ScheduleState.setNotice(db, release.size() == 1
+                    ? "One slot you placed no longer fit your routine, weekly commitments or the task's deadline, so it was planned again automatically."
+                    : release.size() + " slots you placed no longer fit your routine, weekly commitments or the tasks' deadlines, so they were planned again automatically.");
+        }
         return release.size();
     }
 

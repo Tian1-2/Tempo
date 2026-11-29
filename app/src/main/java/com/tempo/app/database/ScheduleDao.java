@@ -76,6 +76,11 @@ public class ScheduleDao {
         return com.tempo.app.scheduler.ScheduleState.read(dbHelper.getReadableDatabase());
     }
 
+    /** The schedule page has shown the notice (P2-R07). */
+    public void clearPlanNotice() {
+        com.tempo.app.scheduler.ScheduleState.setNotice(dbHelper.getWritableDatabase(), null);
+    }
+
     /** Light refresh: keeps automatic slots from {@code keepFrom} on, retires earlier ones, inserts {@code items}. */
     public void replaceMissedGeneratedForDate(String date, List<ScheduleItem> items, long keepFrom) {
         replaceMissedGeneratedForDate(date, items, keepFrom, Math.floorDiv(System.currentTimeMillis() + 59_999L, 60_000L) * 60_000L);

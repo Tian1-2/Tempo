@@ -173,6 +173,11 @@ public class SchedulePreviewActivity extends AppCompatActivity {
                 String note = !state.dirty() ? null : state.lastError != null && state.failedRevision == state.revision
                         ? "This plan may be out of date. " + state.lastError
                         : "This plan may be out of date. Your latest changes will be planned when the focus session ends or the app next updates the plan.";
+                if (state.notice != null) {
+                    // Shown once (P2-R07): slots you placed were re-planned because they stopped fitting.
+                    note = note == null ? state.notice : state.notice + "\n" + note;
+                    RepositoryProvider.getScheduleRepository().clearPlanNotice();
+                }
                 if (!java.util.Objects.equals(note, staleNote)) { staleNote = note; render(); }
             }
             @Override public void onError(Exception error) { }
@@ -869,13 +874,21 @@ public class SchedulePreviewActivity extends AppCompatActivity {
             if (ScheduleEditRules.overlaps(schedule, item, start, end)) {
                 showEditError("This time overlaps another planned slot."); return;
             }
-            if (item.getScheduleId() <= 0) {
-                item.setStartTime(start); item.setEndTime(end); item.setManuallyEdited(true);
-                dialog.dismiss(); render();
-            } else {
-                String date = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(selectedDayMillis));
-                saveSlot(dialog, save, item.getScheduleId(), date, start, end, null);
-            }
+            Runnable keep = () -> {
+                if (item.getScheduleId() <= 0) {
+                    item.setStartTime(start); item.setEndTime(end); item.setManuallyEdited(true);
+                    dialog.dismiss(); render();
+                } else {
+                    String date = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(selectedDayMillis));
+                    saveSlot(dialog, save, item.getScheduleId(), date, start, end, null);
+                }
+            };
+            // Covering a meal or exceeding the daily task time is allowed, but never silently (P2-R07).
+            String warning = ScheduleEditRules.softWarning(routine, schedule, item, start, end, selectedDayMillis);
+            if (warning == null) { keep.run(); return; }
+            new AlertDialog.Builder(this).setTitle("Keep this time?").setMessage(warning)
+                    .setNegativeButton("Change time", null)
+                    .setPositiveButton("Keep", (d, w) -> keep.run()).show();
         });
         dialog.show();
         if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);

@@ -27,9 +27,11 @@ public final class ScheduleState {
     public static final class Snapshot {
         public final long revision, plannedRevision, failedRevision, attemptedAt;
         public final String lastError;
-        Snapshot(long revision, long plannedRevision, long failedRevision, long attemptedAt, String lastError) {
+        /** Something planning changed that the user should know about (P2-R07); null when none. */
+        public final String notice;
+        Snapshot(long revision, long plannedRevision, long failedRevision, long attemptedAt, String lastError, String notice) {
             this.revision = revision; this.plannedRevision = plannedRevision; this.failedRevision = failedRevision;
-            this.attemptedAt = attemptedAt; this.lastError = lastError;
+            this.attemptedAt = attemptedAt; this.lastError = lastError; this.notice = notice;
         }
         /** The saved plan predates a change; it is kept but may be out of date. */
         public boolean dirty() { return revision != plannedRevision; }
@@ -80,16 +82,29 @@ public final class ScheduleState {
         db.execSQL("CREATE TABLE IF NOT EXISTS schedule_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
                 + "revision INTEGER NOT NULL DEFAULT 1, planned_revision INTEGER NOT NULL DEFAULT 0, "
                 + "failed_revision INTEGER NOT NULL DEFAULT -1, attempted_at INTEGER NOT NULL DEFAULT 0, last_error TEXT)");
+        boolean hasNotice = false;
+        try (Cursor c = db.rawQuery("PRAGMA table_info(schedule_state)", null)) {
+            while (c.moveToNext()) hasNotice |= "notice".equalsIgnoreCase(c.getString(1));
+        }
+        if (!hasNotice) db.execSQL("ALTER TABLE schedule_state ADD COLUMN notice TEXT");
         db.execSQL("INSERT OR IGNORE INTO schedule_state (id, revision, planned_revision) VALUES (1, 1, 0)");
         for (String trigger : TRIGGERS) db.execSQL(String.format(trigger, BUMP));
     }
 
     public static Snapshot read(SQLiteDatabase db) {
-        try (Cursor c = db.rawQuery("SELECT revision, planned_revision, failed_revision, attempted_at, last_error "
+        try (Cursor c = db.rawQuery("SELECT revision, planned_revision, failed_revision, attempted_at, last_error, notice "
                 + "FROM schedule_state WHERE id = 1", null)) {
-            if (!c.moveToFirst()) return new Snapshot(1, 0, -1, 0, null);
-            return new Snapshot(c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3), c.isNull(4) ? null : c.getString(4));
+            if (!c.moveToFirst()) return new Snapshot(1, 0, -1, 0, null, null);
+            return new Snapshot(c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3), c.isNull(4) ? null : c.getString(4),
+                    c.isNull(5) ? null : c.getString(5));
         }
+    }
+
+    /** Leaves a message for the schedule page (P2-R07); written in the planning transaction. */
+    public static void setNotice(SQLiteDatabase db, String notice) {
+        ContentValues values = new ContentValues();
+        if (notice == null) values.putNull("notice"); else values.put("notice", notice);
+        db.update("schedule_state", values, "id = 1", null);
     }
 
     /**

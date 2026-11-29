@@ -69,6 +69,16 @@ public class HomeActivity extends AppCompatActivity {
     private boolean pageReady;
     /** Latest data for the page; read by the bridge on its own thread. */
     private volatile String json;
+    /** Only the newest load may update the page; older ones finishing late are dropped (P2-R04). */
+    private long loadSequence;
+    private boolean resumed;
+    /** Time-dependent parts (Next up, "in 25 min", Now) are refreshed while Home is in front. */
+    private static final long REFRESH_MILLIS = 60_000L;
+    private final Runnable periodicRefresh = new Runnable() {
+        @Override public void run() { if (resumed) { load(true); main.postDelayed(this, REFRESH_MILLIS); } }
+    };
+    /** A plan saved in the background (AutoScheduler) is shown without leaving Home (P2-R04). */
+    private final com.tempo.app.scheduler.AutoScheduler.PlanObserver planObserver = () -> { if (resumed) load(true); };
 
     /** One task's slots for today, merged for display. */
     private static final class Row {
@@ -104,7 +114,7 @@ public class HomeActivity extends AppCompatActivity {
             }
             @Override public void onPageFinished(WebView view, String url) {
                 pageReady = true;
-                push();
+                push(false);
             }
         });
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
@@ -132,12 +142,26 @@ public class HomeActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        load();
-        // A change whose plan failed or was postponed is planned again (P1-08).
+        resumed = true;
+        load(false);
+        com.tempo.app.scheduler.AutoScheduler.addObserver(planObserver);
+        main.removeCallbacks(periodicRefresh);
+        main.postDelayed(periodicRefresh, REFRESH_MILLIS);
+        // A change whose plan failed or was postponed is planned again (P1-08); its result reaches
+        // the page through planObserver. Opening Home does not itself force a full re-plan.
         com.tempo.app.scheduler.AutoScheduler.ensureFresh(this);
     }
 
+    @Override protected void onPause() {
+        resumed = false;
+        main.removeCallbacks(periodicRefresh);
+        com.tempo.app.scheduler.AutoScheduler.removeObserver(planObserver);
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
+        com.tempo.app.scheduler.AutoScheduler.removeObserver(planObserver);
         if (web != null) {
             web.removeJavascriptInterface("Tempo");
             web.destroy();
@@ -179,7 +203,19 @@ public class HomeActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface public void skipClasses() {
-            main.post(() -> { prefs().edit().putBoolean(KEY_SKIPPED_CLASSES, true).apply(); load(); });
+            main.post(() -> { prefs().edit().putBoolean(KEY_SKIPPED_CLASSES, true).apply(); load(false); });
+        }
+
+        /** The page could not be loaded; try again (P3-R16). */
+        @JavascriptInterface public void retry() { main.post(() -> load(false)); }
+
+        /**
+         * The page has really drawn the morning review for {@code dayKey} (P2-R05). Only this, not
+         * loading the data, marks that day's review as seen, so a slow, failed or abandoned load
+         * shows it again next time.
+         */
+        @JavascriptInterface public void reviewShown(String dayKey) {
+            main.post(() -> markGreeted(dayKey));
         }
 
         @JavascriptInterface public void openTasks() {
@@ -191,40 +227,55 @@ public class HomeActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface public void dismissTour() {
-            main.post(() -> { com.tempo.app.ui.Tips.markSeen(HomeActivity.this, com.tempo.app.ui.Tips.TOUR); load(); });
+            main.post(() -> { com.tempo.app.ui.Tips.markSeen(HomeActivity.this, com.tempo.app.ui.Tips.TOUR); load(false); });
         }
 
-        @JavascriptInterface public void finishGreeting() {
-            main.post(() -> markGreeted(System.currentTimeMillis()));
+        /** "Start my day" on the review of {@code dayKey}; marks that day, not the current one. */
+        @JavascriptInterface public void finishGreeting(String dayKey) {
+            main.post(() -> markGreeted(dayKey));
         }
     }
 
-    private void push() {
+    /** {@code soft}: a refresh of the page already shown; it keeps its scroll position (P2-R04). */
+    private void push(boolean soft) {
         if (pageReady && json != null && web != null) {
-            web.evaluateJavascript("window.tempoRender && window.tempoRender()", null);
+            web.evaluateJavascript("window.tempoRender && window.tempoRender(" + soft + ")", null);
         }
     }
 
-    private void load() {
+    private void load(boolean soft) {
         long now = System.currentTimeMillis();
         boolean greet = shouldGreet(now);
+        final long request = ++loadSequence;
         LOADER.execute(() -> {
-            String result;
+            String result, failure = null;
             try {
                 result = buildJson(now, greet).toString();
             } catch (Exception e) {
                 android.util.Log.w("HomeActivity", "Failed to load home data", e);
                 result = null;
+                failure = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             }
-            String data = result;
+            String data = result, error = failure;
             main.post(() -> {
-                if (isFinishing() || isDestroyed() || data == null) return;
-                json = data;
-                // The review has now reached the page: don't pop it up again today.
-                if (greet) markGreeted(now);
-                push();
+                if (isFinishing() || isDestroyed() || request != loadSequence) return;
+                if (data != null) json = data;
+                else json = withLoadError(json, error); // keep the last good data, say it is not current
+                push(soft && data != null);
             });
         });
+    }
+
+    /** The page's data with a load error attached (P3-R16); only the error if nothing loaded yet. */
+    private static String withLoadError(String previous, String error) {
+        try {
+            JSONObject d = previous != null ? new JSONObject(previous) : new JSONObject();
+            d.put("loadError", "Couldn't load your latest plan" + (error != null ? " (" + error + ")" : "") + ".");
+            d.put("loadId", System.currentTimeMillis());
+            return d.toString();
+        } catch (JSONException impossible) {
+            return "{\"loadError\":\"Couldn't load your latest plan.\"}";
+        }
     }
 
     /** Runs on the loader thread. */
@@ -232,16 +283,28 @@ public class HomeActivity extends AppCompatActivity {
         RepositoryProvider.init(getApplicationContext());
         AppDatabaseHelper helper = RepositoryProvider.getDatabaseHelper();
         com.tempo.app.ui.Categories.reload(helper);
-        UserProfile profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
-        List<Task> tasks = RepositoryProvider.getTaskRepository().getTasksWithHistorySync();
-        List<TaskFeedback> feedback = RepositoryProvider.getTaskRepository().getAllFeedbackSync();
         long todayStart = startOfDay(now);
         long yesterdayStart = addDays(todayStart, -1);
         long tomorrowStart = addDays(todayStart, 1);
-        List<ScheduleItem> todaySlots = RepositoryProvider.getScheduleRepository().getScheduleByDateSync(dateKey(todayStart));
-        List<ScheduleItem> yesterdaySlots = RepositoryProvider.getScheduleRepository().getScheduleByDateSync(dateKey(yesterdayStart));
+        UserProfile profile;
+        List<Task> tasks;
+        List<TaskFeedback> feedback;
+        List<ScheduleItem> todaySlots, yesterdaySlots;
+        Map<Integer, Integer> originalEstimates;
+        // One consistent snapshot of every table Home shows, as in InsightsRepository (P2-R06): a
+        // save or re-plan running at the same time is seen either completely or not at all.
+        android.database.sqlite.SQLiteDatabase db = helper.getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try {
+            profile = RepositoryProvider.getUserProfileRepository().getProfileSync();
+            tasks = RepositoryProvider.getTaskRepository().getTasksWithHistorySync();
+            feedback = RepositoryProvider.getTaskRepository().getAllFeedbackSync();
+            todaySlots = RepositoryProvider.getScheduleRepository().getScheduleByDateSync(dateKey(todayStart));
+            yesterdaySlots = RepositoryProvider.getScheduleRepository().getScheduleByDateSync(dateKey(yesterdayStart));
+            originalEstimates = new LearningStore(helper).reviewEstimates(now);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
         DailyReview today = DailyReview.compute(todayStart, tomorrowStart, todaySlots, tasks, feedback);
-        Map<Integer, Integer> originalEstimates = new LearningStore(helper).reviewEstimates(now);
         DailyReview yesterday = DailyReview.compute(yesterdayStart, todayStart, yesterdaySlots, tasks, feedback,
                 originalEstimates);
         List<Row> rows = buildRows(todaySlots, tasks, now);
@@ -387,8 +450,11 @@ public class HomeActivity extends AppCompatActivity {
                 prefs().getString(KEY_GREETED, ""));
     }
 
-    private void markGreeted(long now) {
-        prefs().edit().putString(KEY_GREETED, dateKey(startOfDay(now))).apply();
+    private void markGreeted(String dayKey) {
+        if (dayKey == null || !dayKey.matches("\\d{4}-\\d{2}-\\d{2}")) return;
+        // Never move backwards: a review of an earlier day finished late does not re-open today's.
+        if (dayKey.compareTo(prefs().getString(KEY_GREETED, "")) <= 0) return;
+        prefs().edit().putString(KEY_GREETED, dayKey).apply();
     }
 
     private SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }

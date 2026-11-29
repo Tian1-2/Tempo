@@ -97,6 +97,31 @@ public final class ScheduleRobustnessCheck {
         check(plan() != null, "planning stays stable on the next run");
     }
 
+    /** P2-R07: released locks leave a notice; soft limits (meals, daily time) only warn. */
+    private static void constraintNotices() {
+        reset();
+        long tomorrow = day(1);
+        int early = task(120, 0);
+        slot(early, tomorrow + 360 * MINUTE, 30, true, "PLANNED"); // before wake-up: will be released
+        plan();
+        ScheduleState.Snapshot state = ScheduleState.read(helper.getWritableDatabase());
+        check(state.notice != null && state.notice.contains("planned again"), "R07: a released lock is not silent: " + state.notice);
+        slots.clearPlanNotice();
+        check(ScheduleState.read(helper.getWritableDatabase()).notice == null, "R07: the notice is shown once");
+
+        UserProfile p = routine(); p.setLunchTime("12:30"); p.setBreakfastTime("08:00"); p.setDinnerTime("18:30"); p.setDailyCapacity(60);
+        java.util.List<ScheduleItem> day = new java.util.ArrayList<>();
+        ScheduleItem edited = new ScheduleItem(); edited.setScheduleId(99); edited.setStatus("PLANNED"); edited.setManuallyEdited(true);
+        String meal = com.tempo.app.planning.ScheduleEditRules.softWarning(p, day, edited, tomorrow + 735 * MINUTE, tomorrow + 765 * MINUTE, tomorrow);
+        check(meal != null && meal.contains("lunch"), "R07: covering lunch asks first");
+        check(com.tempo.app.planning.ScheduleEditRules.softWarning(p, day, edited, tomorrow + 600 * MINUTE, tomorrow + 630 * MINUTE, tomorrow) == null,
+                "R07: an ordinary slot asks nothing");
+        ScheduleItem other = new ScheduleItem(); other.setScheduleId(7); other.setStatus("PLANNED"); other.setManuallyEdited(true);
+        other.setStartTime(tomorrow + 900 * MINUTE); other.setEndTime(tomorrow + 945 * MINUTE); day.add(other);
+        String capacity = com.tempo.app.planning.ScheduleEditRules.softWarning(p, day, edited, tomorrow + 600 * MINUTE, tomorrow + 630 * MINUTE, tomorrow);
+        check(capacity != null && capacity.contains("75 min"), "R07: more locked time than the daily limit asks first: " + capacity);
+    }
+
     /** C5: a manual edit outside wake-up and bedtime is rejected up front. */
     private static void editOutsideRoutine() {
         reset();
@@ -163,7 +188,7 @@ public final class ScheduleRobustnessCheck {
         helper = RepositoryProvider.getDatabaseHelper(); tasks = new TaskDao(helper); slots = new ScheduleDao(helper);
         Calendar c = Calendar.getInstance(); c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0);
         today = c.getTimeInMillis();
-        try { breakBeforeLock(); staleLocks(); editOutsideRoutine(); noFragments(); shortFocus(); }
+        try { breakBeforeLock(); staleLocks(); editOutsideRoutine(); noFragments(); shortFocus(); constraintNotices(); }
         finally { helper.close(); }
         System.out.println("PASS: " + checks + " scheduling robustness assertions (C3–C7) on real SQLite.");
     }
