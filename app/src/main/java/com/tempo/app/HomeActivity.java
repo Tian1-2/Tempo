@@ -140,6 +140,12 @@ public class HomeActivity extends AppCompatActivity {
         requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 41);
     }
 
+    /** Notification permission answered: held-back reminders are considered again (P2-R09). */
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        com.tempo.app.reminders.Reminders.refresh(this);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;

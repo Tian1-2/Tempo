@@ -52,6 +52,62 @@ public final class ReminderAlarmCheck {
         db.update("schedule_items", v, "schedule_id=?", new String[]{String.valueOf(id)});
     }
 
+    /** P2-R08..R12: dedupe window, blocked reminders, continuation, stale manual slots, clock changes. */
+    private static void reminderRules(long earlierBase) {
+        long base = earlierBase + 2 * 24 * 60 * MINUTE; // a day with no slots from the earlier scenarios
+        // Nothing before base + 500 min may compete: the earlier scenarios' slots lie before base.
+        // R08: a reminder delivered just after the start is still remembered, so its duplicate is caught.
+        long start = base + 900 * MINUTE;
+        check(ReminderCheck.remembered(start, start + 30_000) && !ReminderCheck.remembered(start, start + 61_000),
+                "R08: a sent reminder is remembered exactly as long as it may still fire (old rule forgot it at the start)");
+        int task = (int) tasks.insertTask(new Task("Two parts", "Study", 60, 3, 3, 0));
+        int first = slot(task, base + 600 * MINUTE, 25, false), second = slot(task, base + 630 * MINUTE, 25, false);
+        int other = (int) tasks.insertTask(new Task("Later", "Work", 30, 3, 3, 0));
+        int later = slot(other, base + 700 * MINUTE, 30, false);
+        markPlanned();
+        Set<String> none = new HashSet<>();
+        long now = base + 500 * MINUTE;
+        ReminderCheck.Next n = ReminderCheck.next(db, now, none, none, false, Integer.MIN_VALUE, null);
+        if (n != null && n.id != first) throw new AssertionError("unexpected earlier candidate " + n.id + " at " + n.start);
+        check(n != null && n.id == first, "the first part is reminded first");
+        // R10: the second part is skipped only if the first really reached the user.
+        Set<String> sentFirst = new HashSet<>(Collections.singleton(ReminderCheck.key(first, base + 600 * MINUTE)));
+        n = ReminderCheck.next(db, now, sentFirst, none, false, Integer.MIN_VALUE, null);
+        check(n != null && n.id == later, "R10: after the first part was reminded, its continuation is not");
+        n = ReminderCheck.next(db, base + 605 * MINUTE, none, none, false, Integer.MIN_VALUE, null);
+        check(n != null && n.id == second, "R10: a first part that was never reminded (missed) does not silence the second");
+        n = ReminderCheck.next(db, base + 605 * MINUTE, none, none, false, task, null);
+        check(n != null && n.id == later, "R10: while the task's timer runs, its next part is not announced");
+        // R09: a blocked reminder is not armed again while blocked, but is not "sent" either.
+        Set<String> blockedFirst = new HashSet<>(Collections.singleton(ReminderCheck.key(first, base + 600 * MINUTE)));
+        n = ReminderCheck.next(db, now, none, blockedFirst, false, Integer.MIN_VALUE, null);
+        check(n != null && n.id == second, "R09: a blocked reminder is skipped (no alarm loop) and does not count as sent");
+        // R12: a stale plan reminds only manual slots that still respect the hard limits.
+        int manualTask = (int) tasks.insertTask(new Task("Manual call", "Life", 30, 3, 3, 0));
+        long manualStart = base + 800 * MINUTE;
+        int manual = slot(manualTask, manualStart, 30, true);
+        check(ScheduleState.read(db).dirty(), "plan is stale");
+        UserProfile p = new UserProfile(); p.setWakeTime("00:05"); p.setSleepTime("23:55"); p.setFocusDuration(25);
+        p.setBreakDuration(5); p.setDailyCapacity(240); p.setPreferredStartTime("09:00");
+        n = ReminderCheck.next(db, now, none, none, true, Integer.MIN_VALUE, p);
+        check(n != null && n.id == manual, "R12: a valid manual slot is still reminded from a stale plan");
+        Calendar c = Calendar.getInstance(); c.setTimeInMillis(manualStart);
+        int minute = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE);
+        if (minute < 1400) {
+            p.setFixedBlocks(com.tempo.app.scheduler.FixedBlocks.add("", c.get(Calendar.DAY_OF_WEEK) - 1, minute, minute + 30));
+            n = ReminderCheck.next(db, now, none, none, true, Integer.MIN_VALUE, p);
+            check(n == null || n.id != manual, "R12: a manual slot now covered by a weekly commitment is not reminded");
+            check(ReminderCheck.decide(true, ReminderCheck.currentSlot(db, manual), manualStart, manualStart - 5 * MINUTE, 5, 5, true,
+                    ReminderCheck.fitsHardLimits(p, ReminderCheck.currentSlot(db, manual)), false, manualStart - 5 * MINUTE)
+                    == Decision.STALE_PLAN, "R12: and an alarm already armed for it stays silent");
+        }
+        // R11: a clock or time zone change marks the plan stale so it is redone in local time.
+        markPlanned();
+        ScheduleState.markStale(db);
+        check(ScheduleState.read(db).dirty(), "R11: after a time zone change the plan is planned again");
+        markPlanned();
+    }
+
     public static void main(String[] args) throws Exception {
         RepositoryProvider.init(new Context());
         helper = RepositoryProvider.getDatabaseHelper(); db = helper.getWritableDatabase();
@@ -119,6 +175,7 @@ public final class ReminderAlarmCheck {
             try (android.database.Cursor c = db.rawQuery(ReminderCheck.candidatesSql(false), new String[]{String.valueOf(System.currentTimeMillis())})) {
                 check(c.moveToFirst() && c.getLong(0) == id, "after a successful plan the next valid reminder is armed again");
             }
+            reminderRules(base);
         } finally { helper.close(); }
         System.out.println("PASS: " + checks + " stale-alarm assertions (P1-05) on real SQLite.");
     }

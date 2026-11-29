@@ -41,8 +41,11 @@ public class ReminderReceiver extends BroadcastReceiver {
         RepositoryProvider.init(c);
         long now = System.currentTimeMillis();
         ReminderCheck.Slot slot = ReminderCheck.currentSlot(RepositoryProvider.getDatabaseHelper().getReadableDatabase(), slotId);
+        boolean dirty = slot != null && Reminders.planDirty();
+        boolean fits = slot == null || !dirty || ReminderCheck.fitsHardLimits(
+                new com.tempo.app.database.UserProfileDao(RepositoryProvider.getDatabaseHelper()).getProfile(), slot);
         ReminderCheck.Decision decision = ReminderCheck.decide(Reminders.enabled(c), slot, expectedStart, expectedAt,
-                armedLead, Reminders.leadMinutes(c), slot != null && Reminders.planDirty(),
+                armedLead, Reminders.leadMinutes(c), dirty, fits,
                 slot != null && Reminders.wasNotified(c, slot.id, slot.start, now), now);
         if (decision != ReminderCheck.Decision.FIRE) {
             // A stale, early, late or repeated alarm: nothing is shown and nothing is marked, so the
@@ -51,14 +54,16 @@ public class ReminderReceiver extends BroadcastReceiver {
             return decision;
         }
         int taskId = slot.taskId; String title = slot.title; long start = slot.start, end = slot.end; int minutes = slot.minutes;
-        // Marked before the permission check: without permission the alarm must not keep re-firing.
-        Reminders.markNotified(c, slotId, start, now);
         boolean timerBusy = c.getSharedPreferences(FocusSessionState.PREFS, Context.MODE_PRIVATE)
                 .getInt("taskId", Integer.MIN_VALUE) != Integer.MIN_VALUE;
-        if (!Reminders.canNotify(c)) return decision;
         Reminders.ensureChannel(c);
         NotificationManager manager = c.getSystemService(NotificationManager.class);
-        if (manager == null) return decision;
+        if (manager == null || !Reminders.deliverable(c)) {
+            // Valid but cannot be shown (P2-R09): recorded as blocked, not as sent, and not re-armed.
+            Reminders.markBlocked(c, slotId, start, now);
+            return ReminderCheck.Decision.BLOCKED;
+        }
+        Reminders.markNotified(c, slotId, start, now);
 
         // Tapping opens the focus timer for this task (Home underneath), or the schedule if
         // another session is still open and must be finished first.

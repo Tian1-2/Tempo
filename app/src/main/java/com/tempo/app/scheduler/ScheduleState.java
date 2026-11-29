@@ -100,6 +100,14 @@ public final class ScheduleState {
         }
     }
 
+    /**
+     * Marks the plan stale without a data change (P2-R11): after the time zone or the clock changed,
+     * slots and dates computed for the old local time must be planned again.
+     */
+    public static void markStale(SQLiteDatabase db) {
+        db.execSQL("UPDATE schedule_state SET revision = revision + 1 WHERE id = 1");
+    }
+
     /** Leaves a message for the schedule page (P2-R07); written in the planning transaction. */
     public static void setNotice(SQLiteDatabase db, String notice) {
         ContentValues values = new ContentValues();

@@ -22,9 +22,23 @@ public class BootReceiver extends BroadcastReceiver {
         // Keep the process alive until the alarm is armed again.
         PendingResult result = goAsync();
         Context app = context.getApplicationContext();
+        boolean clockOrZone = Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action);
         Reminders.EXECUTOR.execute(() -> {
-            try { Reminders.refreshSync(app); }
-            finally { result.finish(); }
+            try {
+                if (clockOrZone) {
+                    // P2-R11: a running timer keeps only its monotonic time; dates, routine times and
+                    // weekly commitments are local, so the plan is redone for the new local time.
+                    // Recorded history keeps its absolute timestamps.
+                    com.tempo.app.repository.RepositoryProvider.init(app);
+                    com.tempo.app.FocusSessionState.normalize(
+                            app.getSharedPreferences(com.tempo.app.FocusSessionState.PREFS, Context.MODE_PRIVATE),
+                            com.tempo.app.FocusClock.of(app));
+                    com.tempo.app.scheduler.ScheduleState.markStale(
+                            com.tempo.app.repository.RepositoryProvider.getDatabaseHelper().getWritableDatabase());
+                    com.tempo.app.scheduler.AutoScheduler.ensureFresh(app); // re-arms reminders when done
+                }
+                Reminders.refreshSync(app);
+            } finally { result.finish(); }
         });
     }
 }

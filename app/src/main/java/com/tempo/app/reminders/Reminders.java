@@ -30,7 +30,7 @@ public final class Reminders {
     static final String EXTRA_SLOT = "scheduleId";
     /** The version of the alarm: the slot's start and reminder time, and the lead, when it was armed (P1-05). */
     static final String EXTRA_START = "expectedStart", EXTRA_AT = "expectedAt", EXTRA_LEAD = "leadMinutes";
-    private static final String KEY_NOTIFIED = "notifiedSlots";
+    private static final String KEY_NOTIFIED = "notifiedSlots", KEY_BLOCKED = "blockedSlots";
     public static final int[] LEAD_CHOICES = {0, 5, 10, 15};
 
     static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -70,34 +70,65 @@ public final class Reminders {
     }
 
     static synchronized void markNotified(Context c, long slotId, long start, long now) {
-        Set<String> active = activeNotified(c, now);
+        Set<String> active = active(c, KEY_NOTIFIED, now);
         active.add(slotKey(slotId, start));
-        prefs(c).edit().putStringSet(KEY_NOTIFIED, active)
+        Set<String> blocked = active(c, KEY_BLOCKED, now);
+        blocked.remove(slotKey(slotId, start));
+        prefs(c).edit().putStringSet(KEY_NOTIFIED, active).putStringSet(KEY_BLOCKED, blocked)
                 .remove("notifiedSlot").remove("notifiedStart").apply();
     }
 
-    private static Set<String> activeNotified(Context c, long now) {
+    /**
+     * A valid reminder that could not be shown because notifications are off (P2-R09). It is not
+     * "sent", but it is not armed again either (no alarm every second); once notifications are
+     * possible again the blocked list is dropped and upcoming reminders are armed normally.
+     */
+    static synchronized void markBlocked(Context c, long slotId, long start, long now) {
+        Set<String> blocked = active(c, KEY_BLOCKED, now);
+        blocked.add(slotKey(slotId, start));
+        prefs(c).edit().putStringSet(KEY_BLOCKED, blocked).apply();
+    }
+
+    /** Entries kept while a delivery of that reminder may still arrive (ReminderCheck.remembered, P2-R08). */
+    private static Set<String> active(Context c, String key, long now) {
         SharedPreferences p = prefs(c);
         Set<String> kept = new HashSet<>();
-        Set<String> saved = p.getStringSet(KEY_NOTIFIED, null);
+        Set<String> saved = p.getStringSet(key, null);
         if (saved != null) {
             for (String entry : saved) {
                 int colon = entry.indexOf(':');
                 if (colon <= 0) continue;
                 try {
                     long start = Long.parseLong(entry.substring(colon + 1));
-                    if (start > now) kept.add(entry);
+                    if (ReminderCheck.remembered(start, now)) kept.add(entry);
                 } catch (NumberFormatException ignored) { }
             }
         }
-        long legacySlot = p.getLong("notifiedSlot", -1);
-        long legacyStart = p.getLong("notifiedStart", -1);
-        if (legacySlot >= 0 && legacyStart > now) kept.add(slotKey(legacySlot, legacyStart));
+        if (KEY_NOTIFIED.equals(key)) {
+            long legacySlot = p.getLong("notifiedSlot", -1);
+            long legacyStart = p.getLong("notifiedStart", -1);
+            if (legacySlot >= 0 && ReminderCheck.remembered(legacyStart, now)) kept.add(slotKey(legacySlot, legacyStart));
+        }
         return kept;
     }
 
     static synchronized boolean wasNotified(Context c, long slotId, long start, long now) {
-        return activeNotified(c, now).contains(slotKey(slotId, start));
+        return active(c, KEY_NOTIFIED, now).contains(slotKey(slotId, start));
+    }
+
+    /**
+     * Whether a notification would really appear (P2-R09): the runtime permission (Android 13+), the
+     * app's notification switch and the reminders channel all allow it.
+     */
+    static boolean deliverable(Context c) {
+        if (!canNotify(c)) return false;
+        NotificationManager manager = c.getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return false;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+            if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+        }
+        return true;
     }
 
     /** Whether the saved plan predates a change (P1-08); automatic slots are then not reminded. */
@@ -125,24 +156,23 @@ public final class Reminders {
         long now = System.currentTimeMillis();
         int leadMinutes = leadMinutes(c);
         long lead = leadMinutes * 60_000L;
-        Set<String> notified = activeNotified(c, now);
-        try (Cursor cur = RepositoryProvider.getDatabaseHelper().getReadableDatabase().rawQuery(
-                ReminderCheck.candidatesSql(planDirty()), new String[]{String.valueOf(now)})) {
-            while (cur.moveToNext()) {
-                long id = cur.getLong(0), start = cur.getLong(1);
-                if (notified.contains(slotKey(id, start))) continue; // already reminded
-                long at = Math.max(now + 1_000L, start - lead);
-                PendingIntent fire = pendingFor(c, id, start, at, leadMinutes);
-                if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) {
-                    alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
-                } else {
-                    try {
-                        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
-                    } catch (SecurityException denied) {
-                        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
-                    }
-                }
-                return;
+        // Notifications possible again: reminders that were held back are considered afresh (P2-R09).
+        if (deliverable(c)) prefs(c).edit().remove(KEY_BLOCKED).apply();
+        android.content.SharedPreferences timer = c.getSharedPreferences(com.tempo.app.FocusSessionState.PREFS, Context.MODE_PRIVATE);
+        int running = com.tempo.app.FocusSessionState.isRunning(timer) ? com.tempo.app.FocusSessionState.owner(timer) : Integer.MIN_VALUE;
+        ReminderCheck.Next next = ReminderCheck.next(RepositoryProvider.getDatabaseHelper().getReadableDatabase(), now,
+                active(c, KEY_NOTIFIED, now), active(c, KEY_BLOCKED, now), planDirty(), running,
+                new com.tempo.app.database.UserProfileDao(RepositoryProvider.getDatabaseHelper()).getProfile());
+        if (next == null) return;
+        long at = Math.max(now + 1_000L, next.start - lead);
+        PendingIntent fire = pendingFor(c, next.id, next.start, at, leadMinutes);
+        if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
+        } else {
+            try {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
+            } catch (SecurityException denied) {
+                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
             }
         }
     }
