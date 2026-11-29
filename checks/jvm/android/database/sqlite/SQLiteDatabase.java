@@ -10,6 +10,12 @@ public final class SQLiteDatabase implements AutoCloseable {
     public static final int CONFLICT_IGNORE=4;
     private final Process process;private final BufferedWriter in;private final BufferedReader out;private final Deque<Boolean> committed = new ArrayDeque<>();
     private boolean rollback;
+    /**
+     * Like Android's primary connection: a thread in a transaction holds it until the outermost
+     * endTransaction, so another thread's statements wait instead of joining that transaction. It
+     * also keeps one request and its whole reply on the pipe together.
+     */
+    private final java.util.concurrent.locks.ReentrantLock connection = new java.util.concurrent.locks.ReentrantLock(true);
     public SQLiteDatabase(){try{
         process=new ProcessBuilder(System.getProperty("python","python3"),"-u",System.getProperty("sqlite.bridge")).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         in=new BufferedWriter(new OutputStreamWriter(process.getOutputStream(),StandardCharsets.UTF_8));
@@ -18,16 +24,16 @@ public final class SQLiteDatabase implements AutoCloseable {
     private static String b64(String s){return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));}
     private static String enc(Object o){if(o==null)return "n";if(o instanceof Number)return "i"+o;return "s"+b64(o.toString());}
     private static Object dec(String s){if(s.equals("n"))return null;if(s.startsWith("s"))return new String(Base64.getDecoder().decode(s.substring(1)),StandardCharsets.UTF_8);return s.substring(1);}
-    private String[] send(String mode,String sql,List<?> args){try{
+    private String[] send(String mode,String sql,List<?> args){connection.lock();try{
         in.write(mode+"\t"+b64(sql));for(Object value:args)in.write("\t"+enc(value));in.newLine();in.flush();
         String line=out.readLine();if(line==null)throw new IOException("SQLite bridge closed");String[] parts=line.split("\t");
         if(parts[0].equals("ERR"))throw new IllegalStateException(new String(Base64.getDecoder().decode(parts[1]),StandardCharsets.UTF_8));return parts;
-    }catch(IOException e){throw new RuntimeException(e);}}
+    }catch(IOException e){throw new RuntimeException(e);}finally{connection.unlock();}}
     private static List<String> args(String[] values){return values==null?Collections.emptyList():Arrays.asList(values);}
-    public Cursor rawQuery(String sql,String[] values){String[] head=send("q",sql,args(values));try{
+    public Cursor rawQuery(String sql,String[] values){connection.lock();try{String[] head=send("q",sql,args(values));
         int n=Integer.parseInt(head[2]);List<String> cols=new ArrayList<>();for(String col:out.readLine().split("\t"))cols.add((String)dec(col));
         List<List<Object>> rows=new ArrayList<>();for(int i=0;i<n;i++){List<Object> row=new ArrayList<>();for(String value:out.readLine().split("\t",-1))row.add(dec(value));rows.add(row);}return new Cursor(cols,rows);
-    }catch(IOException e){throw new RuntimeException(e);}}
+    }catch(IOException e){throw new RuntimeException(e);}finally{connection.unlock();}}
     public Cursor query(String table,String[] cols,String where,String[] values,String group,String having,String order){return query(table,cols,where,values,group,having,order,null);}
     public Cursor query(String table,String[] cols,String where,String[] values,String group,String having,String order,String limit){
         return rawQuery("SELECT "+(cols==null?"*":String.join(",",cols))+" FROM "+table+(where==null?"":" WHERE "+where)+(group==null?"":" GROUP BY "+group)+(having==null?"":" HAVING "+having)+(order==null?"":" ORDER BY "+order)+(limit==null?"":" LIMIT "+limit),values);
@@ -48,6 +54,7 @@ public final class SQLiteDatabase implements AutoCloseable {
     public void setForeignKeyConstraintsEnabled(boolean enabled){execSQL("PRAGMA foreign_keys="+(enabled?"ON":"OFF"));}
     public boolean enableWriteAheadLogging(){return true;}
     public void beginTransaction(){
+        connection.lock();
         if (committed.isEmpty()) { execSQL("BEGIN"); rollback=false; }
         committed.push(false);
     }
@@ -55,7 +62,8 @@ public final class SQLiteDatabase implements AutoCloseable {
     public void setTransactionSuccessful(){committed.pop(); committed.push(true);}
     public void endTransaction(){
         if (!committed.pop()) rollback=true;
-        if (committed.isEmpty()) execSQL(rollback ? "ROLLBACK" : "COMMIT");
+        try { if (committed.isEmpty()) execSQL(rollback ? "ROLLBACK" : "COMMIT"); }
+        finally { connection.unlock(); }
     }
     public void close(){try{in.close();process.destroy();}catch(IOException e){throw new RuntimeException(e);}}
 }

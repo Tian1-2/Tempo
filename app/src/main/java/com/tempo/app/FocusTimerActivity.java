@@ -48,6 +48,8 @@ public class FocusTimerActivity extends AppCompatActivity {
     private LearningRepository learning;
     private boolean preparing;
     private static final int REVIEW_SESSION = 42;
+    /** The review page is open; a second tap on Finish must not open another one. */
+    private boolean reviewOpen;
     private final Runnable tick = this::refresh;
     private FocusSessionState.Clock timeSource;
 
@@ -348,7 +350,7 @@ public class FocusTimerActivity extends AppCompatActivity {
         handler.postDelayed(tick, 1000);
     }
     private void finishSession() {
-        if (preparing || !hasOwnSession()) return;
+        if (preparing || reviewOpen || !hasOwnSession()) return;
         String token = ownToken();
         // The session must still be the one shown; otherwise show the current one first.
         if (token == null || !FocusSessionState.pause(prefs(), taskId, token, timeSource)) { refresh(); return; }
@@ -366,10 +368,12 @@ public class FocusTimerActivity extends AppCompatActivity {
         intent.putExtra("previousMinutes", previousFocusSeconds / 60);
         intent.putExtra("segments",prefs().getString("segments",""));
         intent.putExtra("timingTrusted",prefs().getBoolean("timingTrusted",false));
+        reviewOpen = true;
         startActivityForResult(intent, REVIEW_SESSION);
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REVIEW_SESSION) reviewOpen = false;
         if (requestCode == REVIEW_SESSION && resultCode == RESULT_OK) finish();
         else refresh();
     }

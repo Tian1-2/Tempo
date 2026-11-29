@@ -519,7 +519,11 @@ public class AddTaskActivity extends AppCompatActivity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(24), dp(32), dp(24), dp(24));
-        page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        // Many suggested slots, a small screen or a large font must stay reachable above the footer.
+        ScrollView bodyScroll = new ScrollView(this);
+        bodyScroll.setFillViewport(true);
+        bodyScroll.addView(body, new ScrollView.LayoutParams(-1, -2));
+        page.addView(bodyScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         body.addView(text("STEP 2 · SUGGESTED TIME", 11, com.tempo.app.ui.Ui.GREEN, true));
         space(body, 10);
         body.addView(text(rows == null || rows.isEmpty() ? "Task saved · not scheduled" : "Task scheduled", 28, INK, true));
