@@ -85,8 +85,8 @@ future plans use realistic durations.
 
 ## 5. Testing
 
-- 30 JUnit tests for the planner, constraints, daily review, morning review, categories and fixed schedule.
-- `checks/run_checks.py`: 14 suites, about 390 assertions, running the production database and planning
+- 35 JUnit tests for the planner, constraints, daily review, morning review, categories and fixed schedule.
+- `checks/run_checks.py`: 24 programs, 802 assertions, running the production database and planning
   code against real SQLite (including upgrades from every earlier database version).
 - Manual runs on the Android emulator (Android 16): upgrade from older databases, reminders firing on
   time, and planning around fixed events.
